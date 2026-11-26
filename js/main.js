@@ -6,7 +6,7 @@ import {
 } from './engine/ops.js'
 import { loadState, resetDemo, saveState } from './store.js'
 import { reportCsv } from './engine/selectors.js'
-import { renderApp } from './ui.js?v=7'
+import { renderApp } from './ui.js?v=22'
 
 let state = loadState()
 let flash = ''
@@ -211,6 +211,13 @@ const actions = {
     flash = 'Volvieron los datos ficticios de origen. La aplicación actual no se tocó.'
     location.hash = '#/inicio'
   },
+  restore() {
+    const input = document.getElementById('restore-file')
+    if (input) input.click()
+  },
+  'user-menu'() {
+    state.menuOpen = !state.menuOpen
+  },
   goto(el) {
     location.hash = el.dataset.href
   }
@@ -218,20 +225,32 @@ const actions = {
 
 document.body.addEventListener('click', event => {
   const el = event.target.closest('[data-action]')
-  if (!el) return
+  if (!el || el.tagName === 'SELECT' || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return
+  const run = actions[el.dataset.action]
+  if (typeof run !== 'function') {
+    fail(new Error('Esa acción no está conectada.'))
+    return
+  }
   flash = ''
   try {
-    actions[el.dataset.action](el)
-    if (el.dataset.action !== 'export' && el.dataset.action !== 'backup') persist()
-    else render()
+    run(el)
+    const quiet = el.dataset.action === 'export' || el.dataset.action === 'backup' || el.dataset.action === 'restore'
+    if (!quiet) persist()
+    else if (el.dataset.action !== 'restore') render()
   } catch (err) {
     fail(err)
   }
 })
 
 document.body.addEventListener('change', event => {
+  if (event.target.id === 'period') {
+    state.viewMonth = event.target.value
+    persist()
+    return
+  }
   if (event.target.id !== 'profile') return
   state.profile = event.target.value
+  state.menuOpen = false
   flash = 'Vista de demostración: ' + state.profile + '. No es un permiso de servidor.'
   if (!location.hash || location.hash === '#/') location.hash = '#/inicio'
   persist()
@@ -255,6 +274,9 @@ document.body.addEventListener('change', event => {
   reader.readAsText(file)
 })
 
-window.addEventListener('hashchange', render)
+window.addEventListener('hashchange', () => {
+  state.menuOpen = false
+  render()
+})
 if (!location.hash) location.hash = '#/inicio'
 render()

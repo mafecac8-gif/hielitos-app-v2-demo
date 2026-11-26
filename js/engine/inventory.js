@@ -2,8 +2,8 @@ import { divRoundHalfAway } from './money.js'
 import { nextId } from './ledger.js'
 
 export const ITEMS = [
-  { id: 'fg:cubo', name: 'Hielo cubo', kind: 'finished' },
-  { id: 'fg:cilindro', name: 'Hielo cilindro', kind: 'finished' },
+  { id: 'fg:cubo', name: 'Hielo cubo', kind: 'finished', valueAccount: 'inv_fg_cubo' },
+  { id: 'fg:cilindro', name: 'Hielo cilindro', kind: 'finished', valueAccount: 'inv_fg_cil' },
   { id: 'bag:cubo', name: 'Bolsa vacía cubo', kind: 'bag', valueAccount: 'inv_bag_cubo' },
   { id: 'bag:cilindro', name: 'Bolsa vacía cilindro', kind: 'bag', valueAccount: 'inv_bag_cil' }
 ]
@@ -70,7 +70,7 @@ export function addMovement(state, spec) {
 
 export function consumeBagValue(state, itemId, qty) {
   const item = itemById(itemId)
-  if (!item || !item.valueAccount) throw new Error('Ese artículo no tiene costo de empaque.')
+  if (!item || !item.valueAccount) throw new Error('Ese artículo no tiene valor de inventario.')
   const onHand = theoreticalQty(state, itemId)
   if (qty > onHand) throw new Error('No hay bolsas vacías suficientes.')
   let value = 0

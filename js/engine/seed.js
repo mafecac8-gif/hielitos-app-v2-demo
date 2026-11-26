@@ -13,7 +13,7 @@ function groupOf(t) {
 
 export function createEmpty(clock = '2026-11-26') {
   return {
-    version: 1,
+    version: 2,
     demo: true,
     clock,
     profile: 'admin',

@@ -141,6 +141,21 @@ export function saleDeliver(state, input) {
   if (sale.cancelled) throw new Error('El folio está cancelado.')
   if (sale.delivery === 'entregado') return sale
   assertPeriodOpen(state, input.date || sale.date)
+  const itemId = finishedItem(sale.productId)
+  const cogs = consumeBagValue(state, itemId, sale.qty)
+  if (cogs > 0) {
+    postJournal(state, {
+      date: input.date || sale.date,
+      memo: 'Costo de ventas ' + sale.id,
+      kind: 'costo_venta',
+      source: { type: 'sale', id: sale.id },
+      lines: [
+        { accountId: 'expense_pack', debit: cogs, credit: 0 },
+        { accountId: itemById(itemId).valueAccount, debit: 0, credit: cogs }
+      ]
+    })
+  }
+  sale.cogsCents = cogs
   addMovement(state, {
     date: input.date || sale.date,
     itemId: finishedItem(sale.productId),
@@ -461,16 +476,36 @@ export function produce(state, input) {
     sourceType: 'production', sourceId: row.id
   })
   if (value > 0) {
-    postJournal(state, {
-      date: input.date,
-      memo: 'Consumo de empaque ' + row.id,
-      kind: 'consumo_empaque',
-      source: { type: 'production', id: row.id },
-      lines: [
-        { accountId: 'expense_pack', debit: value, credit: 0 },
-        { accountId: itemById(bag).valueAccount, debit: 0, credit: value }
-      ]
-    })
+    const goodValue = consumeQty === qty ? value : divRoundHalfAway(value * qty, consumeQty)
+    const damagedValue = value - goodValue
+    const finishedAccount = itemById(finished).valueAccount
+    const bagAccount = itemById(bag).valueAccount
+    if (goodValue > 0) {
+      postJournal(state, {
+        date: input.date,
+        memo: 'Empaque pasa a producto terminado ' + row.id,
+        kind: 'inventario_pt',
+        source: { type: 'production', id: row.id },
+        lines: [
+          { accountId: finishedAccount, debit: goodValue, credit: 0 },
+          { accountId: bagAccount, debit: 0, credit: goodValue }
+        ]
+      })
+    }
+    if (damagedValue > 0) {
+      postJournal(state, {
+        date: input.date,
+        memo: 'Merma de empaque en producción ' + row.id,
+        kind: 'merma_empaque',
+        source: { type: 'production', id: row.id },
+        lines: [
+          { accountId: 'expense_pack', debit: damagedValue, credit: 0 },
+          { accountId: bagAccount, debit: 0, credit: damagedValue }
+        ]
+      })
+    }
+    row.goodValueCents = goodValue
+    row.damagedValueCents = damagedValue
   }
   state.productions.push(row)
   audit(state, 'producir', row.id, null, { qty, damaged, value })
@@ -585,6 +620,19 @@ export function saleCancel(state, input) {
     lines
   })
   if (sale.delivery === 'entregado') {
+    const cogs = sale.cogsCents || 0
+    if (cogs > 0) {
+      postJournal(state, {
+        date: input.date || state.clock,
+        memo: 'Reversa de costo ' + sale.id,
+        kind: 'reversion',
+        source: { type: 'sale', id: sale.id },
+        lines: [
+          { accountId: itemById(finishedItem(sale.productId)).valueAccount, debit: cogs, credit: 0 },
+          { accountId: 'expense_pack', debit: 0, credit: cogs }
+        ]
+      })
+    }
     addMovement(state, {
       date: input.date || state.clock,
       itemId: finishedItem(sale.productId),
@@ -611,6 +659,7 @@ export function saleReturn(state, input) {
   if (!Number.isInteger(qty) || qty <= 0 || qty > sale.qty) throw new Error('Cantidad de devolución inválida.')
   assertPeriodOpen(state, input.date)
   const amount = sale.priceCents * qty
+  const cogs = sale.cogsCents ? divRoundHalfAway(sale.cogsCents * qty, sale.qty) : 0
   const debt = sale.totalCents - sale.collectedCents
   const againstDebt = Math.min(debt, amount)
   const refund = amount - againstDebt
@@ -627,6 +676,19 @@ export function saleReturn(state, input) {
     source: { type: 'return', id: sale.id },
     lines
   })
+  if (cogs > 0) {
+    postJournal(state, {
+      date: input.date,
+      memo: 'Reversa de costo por devolución ' + sale.id,
+      kind: 'reversion',
+      source: { type: 'return', id: sale.id },
+      lines: [
+        { accountId: itemById(finishedItem(sale.productId)).valueAccount, debit: cogs, credit: 0 },
+        { accountId: 'expense_pack', debit: 0, credit: cogs }
+      ]
+    })
+    sale.cogsCents -= cogs
+  }
   addMovement(state, {
     date: input.date,
     itemId: finishedItem(sale.productId),

@@ -29,14 +29,17 @@ export function periodFigures(state, month) {
   let sales = 0
   let collected = 0
   let opExpense = 0
-  let pack = 0
+  let cogs = 0
+  let packLoss = 0
   let depreciation = 0
   for (const entry of state.journal) {
     if (!inMonth(entry.date, month)) continue
     for (const line of entry.lines) {
       if (line.accountId === 'revenue') sales += line.credit - line.debit
       if (line.accountId === 'expense_op' && entry.kind === 'gasto_devengado') opExpense += line.debit - line.credit
-      if (line.accountId === 'expense_pack') pack += line.debit - line.credit
+      if (line.accountId === 'expense_op' && entry.kind === 'merma') opExpense += line.debit - line.credit
+      if (line.accountId === 'expense_pack' && entry.kind === 'costo_venta') cogs += line.debit - line.credit
+      if (line.accountId === 'expense_pack' && entry.kind === 'merma_empaque') packLoss += line.debit - line.credit
       if (line.accountId === 'expense_dep') depreciation += line.debit - line.credit
       if (entry.kind === 'cobro' && line.debit > 0) collected += line.debit
     }
@@ -45,9 +48,11 @@ export function periodFigures(state, month) {
     sales,
     collected,
     opExpense,
-    pack,
+    cogs,
+    packLoss,
+    pack: cogs + packLoss,
     depreciation,
-    operating: sales - opExpense - pack,
+    operating: sales - opExpense - cogs - packLoss,
     quality: depreciation > 0 ? 'definitivo_parcial' : 'sin_depreciacion'
   }
 }
@@ -148,21 +153,17 @@ export function branchName(state, id) {
 }
 
 export function series(state) {
-  const days = []
-  for (let i = 13; i >= 0; i--) {
-    const date = addDays(state.clock, -i)
-    let sales = 0
-    let collected = 0
-    for (const entry of state.journal) {
-      if (entry.date !== date) continue
-      for (const line of entry.lines) {
-        if (line.accountId === 'revenue') sales += line.credit - line.debit
-        if (entry.kind === 'cobro' && line.debit > 0) collected += line.debit
-      }
+  const month = activeMonth(state)
+  const map = {}
+  for (const entry of state.journal) {
+    if (monthOf(entry.date) !== month) continue
+    const bucket = map[entry.date] || (map[entry.date] = { date: entry.date, sales: 0, collected: 0 })
+    for (const line of entry.lines) {
+      if (line.accountId === 'revenue') bucket.sales += line.credit - line.debit
+      if (entry.kind === 'cobro' && line.debit > 0) bucket.collected += line.debit
     }
-    days.push({ date, sales, collected })
   }
-  return days
+  return Object.keys(map).sort().map(date => map[date]).filter(row => row.sales || row.collected)
 }
 
 export function tasksFor(state, profile) {
@@ -188,26 +189,26 @@ export function myDay(state) {
 
 export function profitability(state, month) {
   const figs = periodFigures(state, month)
-  const produced = state.productions.filter(p => inMonth(p.date, month)).reduce((s, p) => s + p.qty, 0)
+  const runs = state.productions.filter(p => inMonth(p.date, month))
+  const produced = runs.reduce((s, p) => s + p.qty, 0)
+  const producedValue = runs.reduce((s, p) => s + (p.goodValueCents == null ? p.valueCents : p.goodValueCents), 0)
   const sold = deliveredBags(state, month)
   const missing = []
   if (!produced) missing.push('unidades producidas')
   if (!state.utilities || state.utilities.kwh == null) missing.push('consumo eléctrico')
   if (!state.utilities || state.utilities.water == null) missing.push('consumo de agua')
-  const packPer = produced ? Math.round(figs.pack / produced) : null
-  const priceAvg = sold ? Math.round(figs.sales / sold) : null
   return {
     produced,
     sold,
-    packPerBag: packPer,
-    avgPrice: priceAvg,
-    operatingPerBag: produced && sold ? Math.round(figs.operating / sold) : null,
+    producedValue,
+    packPerBag: produced ? Math.round(producedValue / produced) : null,
+    avgPrice: sold ? Math.round(figs.sales / sold) : null,
+    marginPerBag: sold ? Math.round((figs.sales - figs.cogs) / sold) : null,
+    cogs: figs.cogs,
     operating: figs.operating,
     missing,
     definitive: false,
-    note: missing.length
-      ? 'Indicador estimado o no disponible. Faltan: ' + missing.join(', ') + '.'
-      : 'El resultado operativo no incluye depreciación ni es flujo de efectivo.'
+    note: 'La luz y el agua no se prorratean por bolsa: no hay consumo medido. El costo por bolsa es solo el empaque que entró al hielo terminado.'
   }
 }
 
@@ -251,7 +252,7 @@ export function journey(state) {
 }
 
 export function indicatorDetail(state, key) {
-  const month = monthOf(state.clock)
+  const month = activeMonth(state)
   const figs = periodFigures(state, month)
   const position = moneyPosition(state)
   const fund = bagFund(state, month)
@@ -289,46 +290,58 @@ export function indicatorDetail(state, key) {
     }
   }
   if (key === 'gastos') {
+    const rows = state.expenses.filter(e => inMonth(e.date, month)).map(e => ({
+      date: e.date,
+      text: e.id + ' · ' + e.concept,
+      cents: e.cents
+    }))
+    for (const entry of state.journal) {
+      if (!inMonth(entry.date, month) || entry.kind !== 'merma') continue
+      for (const line of entry.lines) {
+        if (line.accountId === 'expense_op' && line.debit) rows.push({ date: entry.date, text: entry.memo, cents: line.debit })
+      }
+    }
     return {
-      title: 'Gastos operativos',
-      formula: 'Gastos devengados del mes. No incluye el empaque consumido ni la depreciación.',
-      rows: state.expenses.filter(e => inMonth(e.date, month)).map(e => ({
-        date: e.date,
-        text: e.id + ' · ' + e.concept,
-        cents: e.cents
-      })),
-      notes: ['El costo de empaque del mes es ' + formatMXN(figs.pack) + ' y se consulta aparte.'],
-      totalLabel: 'Gastos operativos',
+      title: 'Gastos del mes',
+      formula: 'Gastos del periodo. La electricidad no se reparte por bolsa. El empaque vendido es costo de ventas, no este rubro.',
+      rows,
+      notes: ['La luz permanece aquí completa. No hay kWh para asignarla a la producción.'],
+      totalLabel: 'Gastos del mes',
       total: figs.opExpense
     }
   }
   if (key === 'produccion') {
+    const rows = state.productions.filter(p => inMonth(p.date, month)).map(p => ({
+      date: p.date,
+      text: p.id + ' · ' + p.qty + ' bolsas terminadas' + (p.damaged ? ' · ' + p.damaged + ' dañadas' : ''),
+      cents: p.goodValueCents == null ? p.valueCents : p.goodValueCents
+    }))
     return {
-      title: 'Costo de empaque consumido',
-      formula: 'Valor histórico de las bolsas vacías usadas al producir. No usa los $1.65 de reposición.',
-      rows: state.productions.filter(p => inMonth(p.date, month)).map(p => ({
-        date: p.date,
-        text: p.id + ' · ' + p.qty + ' bolsas' + (p.damaged ? ' · ' + p.damaged + ' dañadas' : '') + ' · sale del inventario de empaque',
-        cents: p.valueCents
-      })),
-      notes: ['En la semilla, 2,000 bolsas de cubo valen $3,200.00, así que cada una vale $1.60 antes de la compra nueva.'],
-      totalLabel: 'Costo de empaque',
-      total: figs.pack
+      title: 'Costo de producción',
+      formula: 'Empaque que pasa al hielo terminado, al costo histórico. No es el costo de ventas ni usa los $1.65 de reposición. La luz y el agua no entran.',
+      rows,
+      notes: [
+        'Costo de ventas del mes, solo lo entregado: ' + formatMXN(figs.cogs) + '.',
+        'Empaque que sigue en inventario de producto terminado no se resta del resultado.'
+      ],
+      totalLabel: 'Empaque cargado a producción',
+      total: rows.reduce((n, row) => n + row.cents, 0)
     }
   }
   if (key === 'rentabilidad') {
     return {
       title: 'Resultado operativo',
-      formula: 'Ventas generadas − gastos operativos − costo de empaque consumido. La depreciación no se resta en esta cifra.',
+      formula: 'Ventas − gastos del mes − costo de ventas − merma de empaque en producción. La depreciación no se resta. El empaque que sigue en inventario tampoco.',
       rows: [
         { date: month, text: 'Ventas generadas', cents: figs.sales },
-        { date: month, text: 'Menos gastos operativos', cents: -figs.opExpense },
-        { date: month, text: 'Menos costo de empaque consumido', cents: -figs.pack },
-        { date: month, text: 'Depreciación del mes, mostrada y no restada otra vez', cents: figs.depreciation }
+        { date: month, text: 'Menos gastos del mes', cents: -figs.opExpense },
+        { date: month, text: 'Menos costo de ventas', cents: -figs.cogs },
+        { date: month, text: 'Menos merma de empaque al producir', cents: -figs.packLoss },
+        { date: month, text: 'Depreciación del mes, mostrada y no restada', cents: figs.depreciation }
       ],
       notes: [
-        'Ventas menos gastos operativos da ' + formatMXN(figs.sales - figs.opExpense) + '.',
-        'La diferencia contra el resultado es el empaque: ' + formatMXN(figs.pack) + '.'
+        'Ventas menos gastos del mes da ' + formatMXN(figs.sales - figs.opExpense) + '.',
+        'El costo de ventas es ' + formatMXN(figs.cogs) + '. No es todo el empaque producido.'
       ],
       totalLabel: 'Resultado operativo',
       total: figs.operating
@@ -393,8 +406,18 @@ export function indicatorDetail(state, key) {
   return null
 }
 
+export function activeMonth(state) {
+  return state.viewMonth || monthOf(state.clock)
+}
+
+export function availableMonths(state) {
+  const set = new Set([monthOf(state.clock)])
+  for (const entry of state.journal) set.add(monthOf(entry.date))
+  return [...set].filter(Boolean).sort()
+}
+
 export function viewModel(state) {
-  const month = monthOf(state.clock)
+  const month = activeMonth(state)
   const figs = periodFigures(state, month)
   const money = moneyPosition(state)
   const alerts = alertsFor(state).filter(a => {
@@ -418,7 +441,7 @@ export function viewModel(state) {
 }
 
 export function reportCsv(state) {
-  const month = monthOf(state.clock)
+  const month = activeMonth(state)
   const figs = periodFigures(state, month)
   const money = moneyPosition(state)
   const lines = [

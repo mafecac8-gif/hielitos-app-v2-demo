@@ -1,11 +1,30 @@
 import { formatMXN } from './engine/money.js'
 import { ACCOUNTS } from './engine/ledger.js'
 import { monthOf } from './engine/periods.js'
-import { bagFund, branchName, customerName, indicatorDetail, journey, series, viewModel } from './engine/selectors.js?v=5'
+import { availableMonths, bagFund, branchName, customerName, indicatorDetail, journey, series, viewModel } from './engine/selectors.js?v=21'
 import { reviewClose, snapshotOf } from './engine/ops.js'
-import { canOpen, navItems } from './nav.js?v=5'
+import { canOpen, navItems } from './nav.js?v=21'
 
 const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
+const MONTH_FULL = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre']
+
+function icon(name) {
+  const paths = {
+    home: '<path d="M4 10.5 12 4l8 6.5"/><path d="M7 10v9h10v-9"/>',
+    bag: '<path d="M6 8h12l-1 12H7L6 8z"/><path d="M9 8V7a3 3 0 0 1 6 0v1"/>',
+    wallet: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/><path d="M16 15h2"/>',
+    box: '<path d="M3 8l9-4 9 4-9 4-9-4z"/><path d="M3 8v8l9 4 9-4V8"/><path d="M12 12v8"/>',
+    more: '<circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/>',
+    user: '<circle cx="12" cy="8" r="3"/><path d="M5 19c1.5-3 4-4.5 7-4.5S17.5 16 19 19"/>'
+  }
+  return '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (paths[name] || '') + '</svg>'
+}
+
+function monthLabel(key) {
+  const parts = String(key || '').split('-')
+  const name = MONTH_FULL[Number(parts[1]) - 1] || key
+  return name + ' ' + (parts[0] || '')
+}
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]))
@@ -36,6 +55,7 @@ function tag(text, tone) {
 
 function chart(state) {
   const rows = series(state)
+  if (!rows.length) return '<p class="muted">No hay ventas ni cobros en este periodo.</p>'
   const max = Math.max(1, ...rows.map(r => Math.max(r.sales, r.collected)))
   const w = 320
   const h = 120
@@ -47,46 +67,50 @@ function chart(state) {
     return '<rect x="' + (x + 2) + '" y="' + (h - hs) + '" width="' + (step / 2 - 3) + '" height="' + hs + '" fill="#003882"></rect>' +
       '<rect x="' + (x + step / 2) + '" y="' + (h - hc) + '" width="' + (step / 2 - 3) + '" height="' + hc + '" fill="#7fd2e0"></rect>'
   }).join('')
-  return '<svg class="chart" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="Ventas y cobros de 14 días">' + bars + '</svg>' +
-    '<p class="muted">Azul: ventas del día. Hielo: cobros del día. No son la misma cifra.</p>'
+  return '<svg class="chart" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="Ventas y cobros del periodo">' + bars + '</svg>' +
+    '<p class="muted">Azul: ventas. Hielo: cobros. Solo días con movimiento.</p>'
 }
 
 function home(state, vm) {
   if (state.profile === 'operator') return myDay(state)
   const f = vm.figs
-  const cards = [
-    ['Ventas generadas', f.sales],
-    ['Dinero cobrado', f.collected],
-    ['Gastos operativos', f.opExpense],
-    ['Cuentas por cobrar', vm.money ? 0 : 0]
-  ]
-  const cxc = state.sales.filter(s => !s.cancelled && !s.excluded).reduce((n, s) => n + (s.totalCents - s.collectedCents), 0)
-  const values = [f.sales, f.collected, f.opExpense, cxc]
-  if (state.profile === 'admin') {
-    values.push(f.operating, vm.money.consolidated)
-  }
-  const labels = state.profile === 'admin'
-    ? ['Ventas generadas', 'Dinero cobrado', 'Gastos operativos', 'Cuentas por cobrar', 'Resultado operativo', 'Disponible consolidado']
-    : ['Ventas generadas', 'Dinero cobrado', 'Gastos operativos', 'Cuentas por cobrar']
-  const hrefs = ['#/finanzas/desglose/ventas', '#/finanzas/desglose/cobros', '#/finanzas/desglose/gastos', '#/finanzas/desglose/cxc', '#/finanzas/desglose/rentabilidad', '#/finanzas/desglose/tesoreria']
-  const kpis = labels.map((label, i) =>
-    '<a class="card kpi" href="' + hrefs[i] + '"><span>' + esc(label) + '</span><b>' + money(values[i]) + '</b></a>'
+  const p = vm.profit
+  const months = availableMonths(state).map(key =>
+    '<option value="' + esc(key) + '"' + (key === vm.month ? ' selected' : '') + '>' + esc(monthLabel(key)) + '</option>'
   ).join('')
-  const alerts = vm.alerts.slice(0, 6).map(a =>
-    '<div class="card alert ' + esc(a.tone) + '"><b>' + esc(a.title) + '</b><div class="muted">' + esc(a.detail) + '</div></div>'
-  ).join('') || '<div class="card">Sin alertas urgentes.</div>'
-  const quick = [
-    ['#/ventas/nueva', 'Nueva venta'],
-    state.profile !== 'operator' ? ['#/ventas', 'Registrar cobro'] : null,
-    state.profile !== 'operator' ? ['#/finanzas/gasto', 'Registrar gasto'] : null,
-    ['#/operaciones/producir', 'Registrar producción'],
-    ['#/operaciones/tareas', 'Actividades de hoy']
-  ].filter(Boolean).map(x => '<a class="btn secondary" href="' + x[0] + '">' + esc(x[1]) + '</a>').join('')
-  return pageHead('Inicio', 'Noviembre 2026, datos ficticios.') +
-    '<div class="grid">' + kpis + '</div>' +
-    '<div class="card" style="margin-top:12px">' + chart(state) + '</div>' +
-    '<div class="actions">' + quick + '</div>' +
-    '<div class="stack">' + alerts + '</div>'
+  const cxc = state.sales.filter(s => !s.cancelled && !s.excluded && s.quality === 'verificado')
+    .reduce((n, s) => n + (s.totalCents - s.collectedCents), 0)
+  const cubo = vm.inventory.find(row => row.id === 'fg:cubo')
+  const pendingTasks = state.tasks.filter(t => (t.status === 'pendiente' || t.status === 'vencido') && t.due <= state.clock).length
+  const recon = (state.reconciliations || []).some(r => String(r.date || '').slice(0, 7) === vm.month)
+  const alerts = vm.alerts.slice(0, 5).map(a =>
+    '<a class="item alert ' + esc(a.tone) + '" href="' + (a.audience === 'finance' ? '#/finanzas' : '#/operaciones') + '"><b>' + esc(a.title) + '</b><span>' + esc(a.detail) + '</span></a>'
+  )
+  if (pendingTasks) alerts.push('<a class="item alert warn" href="#/operaciones/tareas"><b>Actividades pendientes</b><span>' + pendingTasks + ' vencidas o de hoy</span></a>')
+  if (!recon) alerts.push('<a class="item alert warn" href="#/finanzas"><b>Conciliación sin registrar</b><span>' + esc(monthLabel(vm.month)) + '. No hay saldo declarado.</span></a>')
+  const hero = vm.money
+    ? '<a class="hero" href="#/finanzas/desglose/tesoreria"><span>Disponible consolidado</span><strong>' + money(vm.money.consolidated) + '</strong><em>Ver cuentas y apartados</em></a>'
+    : ''
+  const metric = (href, label, value) => '<a class="metric" href="' + href + '"><span>' + esc(label) + '</span><b>' + value + '</b></a>'
+  const unit = (value) => value == null ? 'No disponible' : money(value)
+  return '<label class="period">Periodo<select id="period">' + months + '</select></label>' +
+    hero +
+    '<div class="metrics">' +
+    metric('#/finanzas/desglose/ventas', 'Ventas del mes', money(f.sales)) +
+    metric('#/finanzas/desglose/cobros', 'Dinero cobrado', money(f.collected)) +
+    metric('#/finanzas/desglose/cxc', 'Cuentas por cobrar', money(cxc)) +
+    metric('#/finanzas/desglose/gastos', 'Gastos del mes', money(f.opExpense)) +
+    '</div>' +
+    (p ? '<section class="card"><h2>Rentabilidad</h2><div class="metrics">' +
+      metric('#/finanzas/desglose/rentabilidad', 'Resultado operativo', money(p.operating)) +
+      metric('#/finanzas/desglose/produccion', 'Costo de producción por bolsa', unit(p.packPerBag)) +
+      metric('#/finanzas/desglose/rentabilidad', 'Margen por bolsa', unit(p.marginPerBag)) +
+      '</div><p class="muted">' + esc(p.note) + '</p>' + chart(state) + '</section>' : '') +
+    '<section class="card"><h2>Control operativo</h2><div class="metrics">' +
+    '<a class="metric" href="#/operaciones/conteo"><span>Inventario disponible</span><b>' + (cubo ? cubo.available + ' cubo' : '—') + '</b></a>' +
+    (vm.bag ? metric('#/finanzas/desglose/bolsas', 'Fondo de bolsas', money(vm.bag.balance)) : '') +
+    '</div><p class="muted">El inventario es el teórico menos lo comprometido. El último conteo no es una medición en vivo.</p></section>' +
+    '<h2>Requiere atención</h2><div class="stack">' + (alerts.join('') || '<p class="muted">Nada pendiente en este corte.</p>') + '</div>'
 }
 
 function myDay(state) {
@@ -251,7 +275,7 @@ function profitPage(state, vm) {
     '<div class="grid">' +
     '<a class="card kpi" href="#/finanzas/desglose/ventas"><span>Precio promedio</span><b>' + (p.avgPrice == null ? 'No disponible' : money(p.avgPrice)) + '</b></a>' +
     '<a class="card kpi" href="#/finanzas/desglose/produccion"><span>Empaque por bolsa producida</span><b>' + (p.packPerBag == null ? 'No disponible' : money(p.packPerBag)) + '</b></a>' +
-    '<a class="card kpi" href="#/finanzas/desglose/rentabilidad"><span>Resultado operativo del mes</span><b>' + money(p.operating) + '</b></a>' +
+    '<a class="card kpi" href="#/finanzas/desglose/rentabilidad"><span>Margen por bolsa</span><b>' + (p.marginPerBag == null ? 'No disponible' : money(p.marginPerBag)) + '</b></a>' +
     '<div class="card kpi"><span>Agua y luz por bolsa</span><b>No disponible</b></div></div>' +
     '<p class="muted">Estas cifras salen de los registros del demo. No sustituyen un costo contable definitivo.</p>'
 }
@@ -382,6 +406,17 @@ function adminPage(state) {
     '<button class="btn secondary" type="button" data-action="restore">Restaurar respaldo demo</button>'
 }
 
+function morePage(state) {
+  const links = [
+    ['#/operaciones/tareas', 'Actividades'],
+    ['#/operaciones/sanitario', 'Cumplimiento sanitario'],
+    ['#/operaciones/activos', 'Equipos'],
+    state.profile === 'admin' ? ['#/finanzas/cierre', 'Cierre del mes'] : null,
+    state.profile === 'admin' ? ['#/admin', 'Respaldos y calidad'] : null
+  ].filter(Boolean).map(x => '<a class="item" href="' + x[0] + '"><b>' + x[1] + '</b></a>').join('')
+  return pageHead('Más', 'Lo que no se usa en cada jornada.') + '<div class="stack">' + links + '</div>'
+}
+
 export function renderApp(state, flash) {
   let parts = routeParts()
   let page = parts[0] || 'inicio'
@@ -411,20 +446,24 @@ export function renderApp(state, flash) {
   else if (page === 'operaciones' && parts[1] === 'sanitario') body = sanitaryPage(state)
   else if (page === 'operaciones' && parts[1] === 'activos') body = assetsPage(state)
   else if (page === 'operaciones') body = opsHome()
+  else if (page === 'mas') body = morePage(state)
   else if (page === 'admin') body = adminPage(state)
   else body = home(state, vm)
   const nav = navItems(state.profile).map(item =>
-    '<a href="' + item.href + '" class="' + (page === item.id ? 'active' : '') + '">' + esc(item.label) + '</a>'
+    '<a href="' + item.href + '" class="' + (page === item.id || (page === 'admin' && item.id === 'mas') ? 'active' : '') + '">' +
+    icon(item.icon) + '<span>' + esc(item.label) + '</span></a>'
   ).join('')
-  return '<div class="shell"><aside class="side"><strong>HIELITOS AHH!!</strong><span>Business Control 2.0</span><nav>' + nav + '</nav></aside>' +
-    '<div class="main"><div class="topbar"><div class="brand">HIELITOS AHH!!<small>Business Control 2.0</small></div>' +
-    '<div class="demo-pill">DEMO V2.0</div>' +
-    '<label class="profile">Vista<select id="profile" data-action="profile">' +
-    ['admin:Administración', 'supervisor:Supervisión', 'operator:Operación'].map(pair => {
-      const bits = pair.split(':')
-      return '<option value="' + bits[0] + '"' + (state.profile === bits[0] ? ' selected' : '') + '>' + bits[1] + '</option>'
-    }).join('') +
-    '</select></label></div>' +
+  const profiles = ['admin:Administración', 'supervisor:Supervisión', 'operator:Operación'].map(pair => {
+    const bits = pair.split(':')
+    return '<option value="' + bits[0] + '"' + (state.profile === bits[0] ? ' selected' : '') + '>' + bits[1] + '</option>'
+  }).join('')
+  const menu = state.menuOpen
+    ? '<div class="menu"><p>Vista de demostración</p><select id="profile">' + profiles + '</select><p class="muted">Cambiar la vista no es un permiso del servidor.</p></div>'
+    : ''
+  return '<div class="shell"><aside class="side"><nav>' + nav + '</nav></aside>' +
+    '<div class="main"><header class="topbar"><div class="brand">HIELITOS AHH!!</div><span class="demo-pill">DEMO</span>' +
+    '<button class="user" type="button" data-action="user-menu" aria-label="Usuario">' + icon('user') + '</button></header>' +
+    menu +
     (flash ? '<div class="flash">' + esc(flash) + '</div>' : '') +
     body + '</div><nav class="tabbar">' + nav + '</nav></div>'
 }

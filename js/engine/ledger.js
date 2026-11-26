@@ -15,6 +15,8 @@ export const ACCOUNTS = [
   { id: 'advances', name: 'Anticipos a proveedores', kind: 'asset', physical: false },
   { id: 'inv_bag_cubo', name: 'Bolsas vacías cubo', kind: 'asset', physical: false },
   { id: 'inv_bag_cil', name: 'Bolsas vacías cilindro', kind: 'asset', physical: false },
+  { id: 'inv_fg_cubo', name: 'Empaque en hielo cubo terminado', kind: 'asset', physical: false },
+  { id: 'inv_fg_cil', name: 'Empaque en hielo cilindro terminado', kind: 'asset', physical: false },
   { id: 'fixed_assets', name: 'Activos', kind: 'asset', physical: false },
   { id: 'accum_dep', name: 'Depreciación acumulada', kind: 'contra', physical: false },
   { id: 'cxp', name: 'Cuentas por pagar', kind: 'liability', physical: false },
