@@ -1,7 +1,7 @@
 import { postJournal } from './ledger.js'
 import { addMovement } from './inventory.js'
 import { blankState } from './seed.js'
-import { buildRepairEvents, classifyExpense } from './classify.js'
+import { buildRepairEvents, classifyExpense, estimateEverQty } from './classify.js?v=27'
 
 function pesosToCents(value) {
   const n = Number(value)
@@ -12,6 +12,28 @@ function pesosToCents(value) {
 function day(value) {
   const s = String(value || '')
   return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : ''
+}
+
+function parseQtyText(text) {
+  const t = String(text || '').toLowerCase()
+  const match = t.match(/\((\d+)\s*\)/) || t.match(/(\d+)\s*bolsas/)
+  if (!match) return null
+  const qty = Number(match[1])
+  return Number.isInteger(qty) && qty > 0 ? qty : null
+}
+
+function commentQtyFor(movements, date, cents) {
+  let found = null
+  ;(movements || []).forEach(row => {
+    if (day(row.date) !== date) return
+    if (!/ever|compr/i.test(String(row.comment || ''))) return
+    const named = String(row.comment || '').match(/compr(?:aron|amos)\s+(\d+)/i)
+    const qty = named ? Number(named[1]) : Number(row.qty)
+    if (!qty || cents % qty !== 0) return
+    const unit = cents / qty
+    if (unit >= 1200 && unit <= 2200) found = qty
+  })
+  return found
 }
 
 function isSuperSanchez(name) {
@@ -205,13 +227,35 @@ export function importV7(raw, clock = '2026-11-27') {
     }
     const dest = payAccount(src.method)
     const found = classifyExpense(src.provider, cents / 100)
+    if (found.suggested === 'hielo_externo' && !found.qty) {
+      const known = raw.expenses.filter(row => /ever/i.test(String(row.provider || '')) && parseQtyText(row.provider)).map(row => ({
+        date: day(row.date),
+        unit: Math.round((pesosToCents(row.amount) / parseQtyText(row.provider))) / 100
+      }))
+      const commentQty = commentQtyFor(raw.movements, date, cents)
+      const estimate = estimateEverQty(cents / 100, date, known, commentQty)
+      if (estimate && estimate.qty) {
+        found.qty = estimate.qty
+        found.unit = estimate.unit
+        found.qtyKind = 'estimada'
+        found.reason = estimate.reason
+      }
+    }
+    const provider = String(src.provider || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    if (/instalacion regulador/.test(provider) && date === '2026-08-05' && cents === 750000) {
+      found.suggested = 'activo'
+      found.status = 'aplicada'
+      found.confidence = 'alta'
+      found.capital = true
+      found.reason = 'Instalación inicial del regulador. En el demo se suma al activo y queda sujeta a validación contable.'
+    }
     const applied = found.status === 'aplicada'
     let account = 'expense_op'
     let kind = 'gasto_devengado'
     if (applied && found.suggested === 'hielo_externo') account = 'inv_ext_cubo'
     else if (applied && found.suggested === 'empaque') account = 'inv_bag_cubo'
     else if (applied && found.suggested === 'financiamiento') { account = 'financing'; kind = 'financiamiento' }
-    else if (applied && found.suggested === 'activo') account = 'advances'
+    else if (applied && found.suggested === 'activo') account = found.capital ? 'fixed_assets' : 'advances'
     else if (applied && found.suggested === 'reparacion_extra') { account = 'expense_repair'; kind = 'reparacion' }
     const exp = {
       id,
@@ -229,6 +273,7 @@ export function importV7(raw, clock = '2026-11-27') {
       review: found.status,
       qty: found.qty,
       unit: found.unit,
+      qtyKind: found.qtyKind || (found.qty ? 'confirmada' : null),
       klass: account === 'expense_op' ? 'operativo' : found.suggested,
       invoiced: !!src.invoice,
       note: src.invoice ? String(src.invoice) : '',
@@ -240,11 +285,9 @@ export function importV7(raw, clock = '2026-11-27') {
       entryIds: []
     }
     if (applied && found.suggested === 'hielo_externo' && found.qty) {
-      addMovement(state, {
-        date, itemId: 'fg:cubo-ext', qty: found.qty, sign: 1, kind: 'compra',
-        sourceType: 'expense', sourceId: id, allowNegative: true,
-        note: 'Hielo comprado. La presentación se tomó como cubo porque el gasto no la dice.'
-      })
+      exp.stockNote = found.qtyKind === 'estimada'
+        ? 'Cantidad estimada. No se sumó otra existencia: la captura original ya metió esas bolsas en producción.'
+        : 'Cantidad confirmada en el gasto. No se sumó otra existencia porque la captura original ya la metió en producción.'
     }
     if (applied && found.suggested === 'empaque' && found.qty) {
       addMovement(state, {
@@ -291,7 +334,8 @@ export function importV7(raw, clock = '2026-11-27') {
       return
     }
     const production = src.mov === 'Producción'
-    addMovement(state, {
+    const purchasedCapture = production && /ever|se compraron|compramos|compradas/i.test(String(src.comment || ''))
+    const movement = addMovement(state, {
       date,
       itemId: 'fg:' + product,
       qty,
@@ -302,6 +346,7 @@ export function importV7(raw, clock = '2026-11-27') {
       allowNegative: true,
       note: production ? 'Producción del respaldo. Sin costo de empaque porque el archivo no lo trae.' : 'El respaldo junta merma y donación. No se reclasificó.'
     })
+    if (purchasedCapture) movement.capturedPurchase = true
     if (!production) bump(issues, 'merma-o-donacion-sin-separar')
   })
   state.assets = (raw.activos || []).map(a => ({

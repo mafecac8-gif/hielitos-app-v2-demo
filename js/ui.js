@@ -1,8 +1,8 @@
 import { formatMXN } from './engine/money.js'
 import { ACCOUNTS } from './engine/ledger.js'
 import { monthOf } from './engine/periods.js'
-import { accountFlow, availableMonths, bagFund, branchName, customerName, indicatorDetail, journey, originMix, periodFigures, profitability, salesSummary, series, viewModel, yieldEstimate } from './engine/selectors.js?v=26'
-import { HINTS, compareMonths, monthStatement } from './engine/statements.js?v=26'
+import { accountFlow, availableMonths, bagFund, branchName, customerName, indicatorDetail, journey, originMix, periodFigures, profitability, salesSummary, series, viewModel, yieldEstimate } from './engine/selectors.js?v=27'
+import { HINTS, compareMonths, monthStatement } from './engine/statements.js?v=27'
 import { reviewClose, snapshotOf } from './engine/ops.js'
 import { canOpen, navItems } from './nav.js?v=23'
 
@@ -320,7 +320,8 @@ function comparePage(state) {
   const rows = compareMonths(state).map(s =>
     '<details class="block"><summary><span>' + esc(monthLabel(s.month)) + '</span><b>' + money(s.operating) + '</b></summary>' +
     '<p class="muted">Ventas ' + money(s.sales) + ' · ' + s.salesQty + ' bolsas · Cobros ' + money(s.collected) + '</p>' +
-    '<p class="muted">Producción ' + s.produced + ' · Hielo comprado ' + s.externalQty + ' bolsas · ' + money(s.externalIce) + '</p>' +
+    '<p class="muted">Producción ' + s.produced + ' · Hielo comprado ' + s.externalQty + ' bolsas confirmadas' +
+    (s.externalQtyEstimated ? ' y ' + s.externalQtyEstimated + ' estimadas' : '') + ' · ' + money(s.externalIce) + '</p>' +
     '<p class="muted">Gastos ' + money(s.operatingExpenses) + ' · Reparación ' + money(s.repair) + ' · Ajustado ' + money(s.adjusted) + '</p>' +
     '<p class="muted">Flujo ' + money(s.cashNet) + '. ' + esc(s.note) + '</p>' +
     (reportedLine(state, s) ) +
@@ -408,6 +409,7 @@ function expensesPage(state) {
     const sourcesText = (e.payments || []).map(p => (ACCOUNTS.find(a => a.id === p.accountId) || {}).name || p.accountId).join(' + ')
     return '<div class="item"><div class="row"><b>' + esc(e.concept) + '</b><span>' + money(e.cents) + '</span></div><div class="muted">' +
       esc(shortDate(e.date)) + (e.payDate ? ' · pago ' + esc(shortDate(e.payDate)) : '') + ' · periodo ' + esc(e.period || monthOf(e.date)) +
+      (e.qty ? ' · ' + esc(String(e.qty)) + ' bolsas ' + (e.qtyKind === 'estimada' ? 'estimadas' : 'confirmadas') : '') +
       (e.supplier ? ' · ' + esc(e.supplier) : '') + '</div><div class="muted">' + esc(e.klass || e.category) + ' · ' + (e.invoiced ? 'Facturado' : 'Sin factura') +
       (sourcesText ? ' · ' + esc(sourcesText) : ' · pendiente de pago') + '</div></div>'
   }).join('') || '<p class="muted">No hay gastos en este periodo.</p>'

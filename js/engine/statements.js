@@ -7,10 +7,10 @@ function monthIndex(month) {
   return Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7))
 }
 
-export function repairShare(event, month) {
+export function repairShare(event, month, months) {
   if (!event || !event.simulation) return 0
   const index = monthIndex(month) - monthIndex(event.date.slice(0, 7))
-  const span = event.spreadMonths || 12
+  const span = months || event.spreadMonths || 12
   if (index < 0 || index >= span) return 0
   const base = Math.floor(event.confirmedCents / span)
   const remainder = event.confirmedCents - base * span
@@ -39,7 +39,8 @@ export function monthStatement(state, month) {
   const applied = (name) => rows.filter(e => e.suggested === name && e.review === 'aplicada')
   const repair = (state.repairEvents || []).reduce((n, event) => n + (event.month === month ? event.confirmedCents : 0), 0)
   const repairPending = (state.repairEvents || []).reduce((n, event) => n + (event.month === month ? event.pendingCents : 0), 0)
-  const spread = (state.repairEvents || []).reduce((n, event) => n + repairShare(event, month), 0)
+  const span = state.policies && state.policies.repairMonths
+  const spread = (state.repairEvents || []).reduce((n, event) => n + repairShare(event, month, span), 0)
   const pending = rows.filter(e => e.review === 'pendiente')
   const operating = figs.operating
   const adjusted = operating - spread
@@ -47,10 +48,12 @@ export function monthStatement(state, month) {
     .reduce((n, s) => n + s.qty, 0)
   const ownQty = (state.sales || []).filter(s => !s.excluded && !s.cancelled && !s.donation && s.origin !== 'externa' && String(s.date).slice(0, 7) === month)
     .reduce((n, s) => n + s.qty, 0)
-  const produced = (state.movements || []).filter(m => m.kind === 'produccion' && String(m.date).slice(0, 7) === month)
+  const produced = (state.movements || []).filter(m => m.kind === 'produccion' && !m.capturedPurchase && String(m.date).slice(0, 7) === month)
     .reduce((n, m) => n + m.qty * m.sign, 0)
-  const bought = applied('hielo_externo').reduce((n, e) => n + (e.qty || 0), 0)
-  const boughtCents = applied('hielo_externo').reduce((n, e) => n + e.cents, 0)
+  const iceRows = applied('hielo_externo')
+  const bought = iceRows.filter(e => e.qtyKind !== 'estimada').reduce((n, e) => n + (e.qty || 0), 0)
+  const boughtEstimated = iceRows.filter(e => e.qtyKind === 'estimada').reduce((n, e) => n + (e.qty || 0), 0)
+  const boughtCents = iceRows.reduce((n, e) => n + e.cents, 0)
   const opening = cashAt(state, month)
   const closing = cashAt(state, nextMonth(month))
   const paid = rows.filter(e => e.paidCents > 0).reduce((n, e) => n + e.paidCents, 0)
@@ -78,6 +81,7 @@ export function monthStatement(state, month) {
     bags: applied('empaque').reduce((n, e) => n + e.cents, 0),
     externalIce: boughtCents,
     externalQty: bought,
+    externalQtyEstimated: boughtEstimated,
     pendingCount: pending.length,
     pendingCents: pending.reduce((n, e) => n + e.cents, 0),
     salesQty,

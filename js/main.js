@@ -4,12 +4,12 @@ import {
   saleCancel, saleCollect, saleCreate, saleDeliver, stockAdjust, stockCount, taskApprove, reconcileDeclare,
   taskComplete, transferInternal, waste, assetService, closeMonth
 } from './engine/ops.js'
-import { importV7 } from './engine/importV7.js'
+import { importV7 } from './engine/importV7.js?v=27'
 import { addMovement } from './engine/inventory.js'
 import { loadPrivateFile, loadState, loadStateAsync, resetDemo, savePrivateFile, saveState } from './store.js'
 import { reportCsv } from './engine/selectors.js'
 import { workbookXml } from './engine/excel.js'
-import { renderApp } from './ui.js?v=26'
+import { renderApp } from './ui.js?v=27'
 
 let state = loadState()
 let flash = ''

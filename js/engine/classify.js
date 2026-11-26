@@ -9,8 +9,65 @@ function parseQty(text) {
   return Number.isInteger(qty) && qty > 0 ? qty : null
 }
 
-function row(suggested, confidence, status, reason, qty, unit) {
-  return { suggested, confidence, status, reason, qty: qty || null, unit: unit == null ? null : Math.round(unit * 100) / 100 }
+function row(suggested, confidence, status, reason, qty, unit, qtyKind) {
+  return {
+    suggested,
+    confidence,
+    status,
+    reason,
+    qty: qty || null,
+    unit: unit == null ? null : Math.round(unit * 100) / 100,
+    qtyKind: qty ? (qtyKind || 'confirmada') : null
+  }
+}
+
+const EVER_PRICES = [1500, 1600, 1700, 1800]
+
+function daysApart(a, b) {
+  return Math.abs(Date.parse(a) - Date.parse(b)) / 86400000
+}
+
+export function estimateEverQty(amountPesos, date, knownUnits, commentQty) {
+  const cents = Math.round(Number(amountPesos) * 100)
+  if (!Number.isInteger(cents) || cents <= 0) return null
+  if (commentQty && cents % commentQty === 0) {
+    const unitCents = cents / commentQty
+    if (unitCents >= 1200 && unitCents <= 2200) {
+      return {
+        qty: commentQty,
+        unit: unitCents / 100,
+        qtyKind: 'estimada',
+        reason: 'La cantidad sale del comentario de inventario de ese día y el importe cuadra.'
+      }
+    }
+  }
+  const fits = EVER_PRICES.filter(price => cents % price === 0).map(price => ({
+    unit: price / 100,
+    qty: cents / price
+  }))
+  if (!fits.length) {
+    return { qty: null, unit: null, qtyKind: null, reason: 'Es hielo Ever, pero el importe no cuadra con un precio de $15 a $18. La cantidad no se estimó.' }
+  }
+  if (fits.length === 1) {
+    return {
+      qty: fits[0].qty,
+      unit: fits[0].unit,
+      qtyKind: 'estimada',
+      reason: 'No trae cantidad. El importe cuadra con $' + fits[0].unit.toFixed(2) + ' por bolsa, precio ya registrado en Ever.'
+    }
+  }
+  const nearby = (knownUnits || []).filter(item => item.date && daysApart(item.date, date) <= 21)
+  const pool = nearby.length ? nearby : (knownUnits || [])
+  const counts = {}
+  pool.forEach(item => { counts[item.unit] = (counts[item.unit] || 0) + 1 })
+  const ranked = Object.keys(counts).sort((a, b) => counts[b] - counts[a] || Number(a) - Number(b))
+  const chosen = fits.find(item => String(item.unit) === ranked[0]) || fits[0]
+  return {
+    qty: chosen.qty,
+    unit: chosen.unit,
+    qtyKind: 'estimada',
+    reason: 'No trae cantidad y el importe cuadra con más de un precio. Se usó $' + chosen.unit.toFixed(2) + ' por bolsa, el más frecuente en las compras cercanas. Es una estimación.'
+  }
 }
 
 export function classifyExpense(text, amountPesos) {
@@ -29,14 +86,20 @@ export function classifyExpense(text, amountPesos) {
   if (/byd|mensualidad carro|pago carro/.test(t)) return row('financiamiento', 'alta', 'aplicada', 'Es la mensualidad del vehículo, no un gasto de la planta.', qty, unit)
   if (/anticipo conservador|conservadores/.test(t)) return row('activo', 'alta', 'aplicada', 'Es un anticipo de equipo. No se cargó como gasto del mes.', qty, unit)
   if (/reparacion icema|material reparacion icema/.test(t)) return row('reparacion_extra', 'alta', 'aplicada', 'El texto la relaciona con la reparación de la máquina.', qty, unit)
-  if (/oxicorte|valvula expansion/.test(t)) return row('reparacion_extra', 'media', 'pendiente', 'Está cerca de la reparación de la máquina. Falta confirmar si es el mismo evento.', qty, unit)
-  if (/instalacion regulador/.test(t)) return row('activo', 'media', 'pendiente', 'Parece instalación de equipo. No se capitalizó sola.', qty, unit)
-  if (iceName && qty && unit >= 12 && unit <= 22) {
-    return row('hielo_externo', 'alta', 'aplicada', 'Trae cantidad y el costo por bolsa queda entre $12 y $22. No se trató como bolsa vacía.', qty, unit)
+  if (/oxicorte|valvula expansion/.test(t)) return row('reparacion_extra', 'alta', 'aplicada', 'Confirmado para el demo: forma parte de la misma reparación de la máquina en octubre.', qty, unit)
+  if (/instalacion regulador/.test(t)) return row('activo', 'media', 'pendiente', 'Parece instalación de equipo. Solo el pago del 5 de agosto se suma al activo.', qty, unit)
+  if (/ever/.test(t) && qty) {
+    return row('hielo_externo', 'alta', 'aplicada', 'Ever es hielo comprado para reventa. La cantidad viene escrita en el gasto.', qty, unit, 'confirmada')
   }
-  if (iceName && !qty) return row('hielo_externo', 'media', 'pendiente', 'Menciona hielo o Ever, pero no trae una cantidad clara.', null, null)
+  if (/ever/.test(t)) return row('hielo_externo', 'alta', 'aplicada', 'Ever es hielo comprado para reventa. La cantidad no venía escrita.', null, null)
+  if (iceName && qty && unit >= 12 && unit <= 22) {
+    return row('hielo_externo', 'alta', 'aplicada', 'Trae cantidad y el costo por bolsa queda entre $12 y $22. No se trató como bolsa vacía.', qty, unit, 'confirmada')
+  }
   if (/mendoza/.test(t) && qty && unit >= 10 && unit <= 22) {
-    return row('hielo_externo', 'media', 'pendiente', 'El costo por bolsa parece de hielo terminado, no de empaque. Falta confirmarlo.', qty, unit)
+    return row('hielo_externo', 'media', 'pendiente', 'Probable hielo de reventa. Sigue pendiente de confirmación definitiva.', qty, unit)
+  }
+  if (/compra de bolsas|compra bolsas/.test(t)) {
+    return row('empaque', 'baja', 'pendiente', 'Falta confirmar si son bolsas vacías y cuántas son. No se inventó la cantidad.', null, null)
   }
   if (/ligas|cloro/.test(t)) return row('insumos', 'alta', 'aplicada', 'Es un insumo de empaque o de planta.', qty, unit)
   if (/laboratorio|analisis/.test(t)) return row('sanitario', 'alta', 'aplicada', 'Es un análisis o laboratorio.', qty, unit)
@@ -62,14 +125,14 @@ export function buildRepairEvents(expenses) {
     groups.get(key).push(e)
   })
   return Array.from(groups.entries()).map(([month, rows]) => {
-    const confirmed = rows.filter(e => e.confidence === 'alta')
-    const pending = rows.filter(e => e.confidence !== 'alta')
+    const confirmed = rows.filter(e => e.review === 'aplicada')
+    const pending = rows.filter(e => e.review !== 'aplicada')
     return {
       id: 'REP-' + month,
       equipment: 'Máquina de hielo',
       month,
       date: rows.map(e => e.date).sort()[0],
-      reason: 'Reparación registrada en los gastos. El detalle de cada pieza está en los movimientos.',
+      reason: 'Reparación de la máquina. En octubre incluye los dos oxicortes y la válvula. Las fechas de pago no se movieron.',
       confirmedCents: confirmed.reduce((n, e) => n + e.cents, 0),
       pendingCents: pending.reduce((n, e) => n + e.cents, 0),
       expenseIds: rows.map(e => e.id),
