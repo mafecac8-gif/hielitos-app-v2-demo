@@ -1,7 +1,7 @@
 import { formatMXN } from './engine/money.js'
 import { ACCOUNTS } from './engine/ledger.js'
 import { monthOf } from './engine/periods.js'
-import { accountFlow, availableMonths, bagFund, branchName, customerName, indicatorDetail, journey, originMix, periodFigures, profitability, salesSummary, series, viewModel, yieldEstimate } from './engine/selectors.js?v=24'
+import { accountFlow, availableMonths, bagFund, branchName, customerName, indicatorDetail, journey, originMix, periodFigures, profitability, salesSummary, series, viewModel, yieldEstimate } from './engine/selectors.js?v=25'
 import { reviewClose, snapshotOf } from './engine/ops.js'
 import { canOpen, navItems } from './nav.js?v=23'
 
@@ -72,6 +72,7 @@ function chart(state) {
 }
 
 function home(state, vm) {
+  if (!state.source) return pageHead('Inicio', 'Noviembre 2026') + importPanel()
   if (state.profile === 'operator') return myDay(state)
   const f = vm.figs
   const p = vm.profit
@@ -92,8 +93,9 @@ function home(state, vm) {
   if (pendingTasks) alerts.push('<a class="item alert warn" href="#/operaciones/tareas"><b>Actividades pendientes</b><span>' + pendingTasks + ' vencidas o de hoy</span></a>')
   if (!recon) alerts.push('<a class="item alert warn" href="#/finanzas"><b>Conciliación sin registrar</b><span>' + esc(monthLabel(vm.month)) + '. No hay saldo declarado.</span></a>')
   const cutCash = closed ? ACCOUNTS.filter(a => a.physical).reduce((n, a) => n + (closed.balances[a.id] || 0), 0) : null
+  const privateCopy = state.source && state.source.kind === 'v7-local'
   const hero = vm.money
-    ? '<a class="hero" href="#/finanzas/tesoreria"><span>Disponible hoy</span><strong>' + money(vm.money.consolidated) + '</strong><em>' + (closed ? 'Al cierre de ' + monthLabel(vm.month) + ' había ' + money(cutCash) : 'Ver cuentas y apartados') + '</em></a>'
+    ? '<a class="hero" href="#/finanzas/tesoreria"><span>' + (privateCopy ? 'Dinero reconstruido' : 'Disponible hoy') + '</span><strong>' + money(vm.money.consolidated) + '</strong><em>' + (privateCopy ? 'Sale de los movimientos importados. No es el efectivo contado.' : (closed ? 'Al cierre de ' + monthLabel(vm.month) + ' había ' + money(cutCash) : 'Ver cuentas y apartados')) + '</em></a>'
     : ''
   const metric = (href, label, value) => '<a class="metric" href="' + href + '"><span>' + esc(label) + '</span><b>' + value + '</b></a>'
   const unit = (value) => value == null ? 'No disponible' : money(value)
@@ -324,6 +326,7 @@ function treasuryPage(state, vm) {
     '<div class="metrics"><div class="metric"><span>Disponible</span><b>' + money(vm.money.consolidated) + '</b></div><div class="metric"><span>Libre</span><b>' + money(vm.money.free) + '</b></div></div>' +
     '<h2>Efectivo</h2><div class="stack">' + cash.map(line).join('') + '</div>' +
     '<h2>Klar</h2><div class="stack">' + klar.map(line).join('') + '</div>' +
+    (vm.money.accounts.some(a => a.pool === 'otro') ? '<h2>Sin apartado confirmado</h2><div class="stack">' + vm.money.accounts.filter(a => a.pool === 'otro').map(line).join('') + '</div>' : '') +
     '<div class="actions"><a class="btn" href="#/finanzas/traspaso">Mover entre cuentas</a></div>'
 }
 
@@ -626,6 +629,12 @@ function adminPage(state) {
     '<button class="btn secondary" type="button" data-action="restore">Restaurar respaldo demo</button>'
 }
 
+function importPanel() {
+  return '<section class="card"><h2>Copia de tu respaldo</h2><p class="muted">El archivo se lee en este navegador y no se envía a ningún servidor. La aplicación vigente no se modifica.</p>' +
+    '<div class="actions"><button class="btn" type="button" data-action="import-v7">Importar respaldo</button>' +
+    '<button class="btn secondary" type="button" data-action="restore-import">Restaurar copia importada</button></div></section>'
+}
+
 function morePage(state) {
   const links = [
     ['#/operaciones/tareas', 'Actividades'],
@@ -635,7 +644,7 @@ function morePage(state) {
     state.profile === 'admin' ? ['#/admin', 'Respaldos y calidad'] : null,
     state.profile === 'admin' ? ['#/finanzas/gastos', 'Gastos'] : null
   ].filter(Boolean).map(x => '<a class="item" href="' + x[0] + '"><b>' + x[1] + '</b></a>').join('')
-  return pageHead('Más', 'Lo que no se usa en cada jornada.') + '<div class="stack">' + links + '</div>'
+  return pageHead('Más', 'Respaldos, cierres y configuración.') + importPanel() + '<div class="stack">' + links + '</div>'
 }
 
 export function renderApp(state, flash) {
@@ -690,5 +699,6 @@ export function renderApp(state, flash) {
     '<button class="user" type="button" data-action="user-menu" aria-label="Usuario">' + icon('user') + '</button></header>' +
     menu +
     (flash ? '<div class="flash">' + esc(flash) + '</div>' : '') +
-    body + '</div><nav class="tabbar">' + nav + '</nav></div>'
+    body + '</div><nav class="tabbar">' + nav + '</nav>' +
+    '<input id="import-file" type="file" accept="application/json,.json" hidden></div>'
 }

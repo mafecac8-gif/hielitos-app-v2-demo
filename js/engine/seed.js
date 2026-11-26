@@ -13,7 +13,7 @@ function groupOf(t) {
 
 export function createEmpty(clock = '2026-11-26') {
   return {
-    version: 4,
+    version: 5,
     demo: true,
     clock,
     profile: 'admin',
@@ -53,6 +53,21 @@ export function createEmpty(clock = '2026-11-26') {
     yields: [],
     outages: []
   }
+}
+
+export function blankState(clock = '2026-11-27') {
+  const state = createEmpty(clock)
+  assertAllGrouped(TASK_TEMPLATES)
+  state.templates = TASK_TEMPLATES.map((t, i) => ({
+    id: 'T' + String(i + 1).padStart(2, '0'),
+    ...t,
+    group: groupOf(t),
+    start: '2026-01-01',
+    customDays: null
+  }))
+  ensureTasks(state)
+  state.source = null
+  return state
 }
 
 export function createDemoState(clock = '2026-11-26') {
@@ -295,5 +310,6 @@ export function createDemoState(clock = '2026-11-26') {
     excluded: true
   })
   ensureTasks(state)
+  state.source = { kind: 'fictional', label: 'Datos ficticios de demostración.' }
   return state
 }

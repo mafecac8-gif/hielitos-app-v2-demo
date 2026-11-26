@@ -4,18 +4,23 @@ import {
   saleCancel, saleCollect, saleCreate, saleDeliver, stockAdjust, stockCount, taskApprove, reconcileDeclare,
   taskComplete, transferInternal, waste, assetService, closeMonth
 } from './engine/ops.js'
-import { loadState, resetDemo, saveState } from './store.js'
+import { importV7 } from './engine/importV7.js'
+import { loadPrivateFile, loadState, loadStateAsync, resetDemo, savePrivateFile, saveState } from './store.js'
 import { reportCsv } from './engine/selectors.js'
 import { workbookXml } from './engine/excel.js'
-import { renderApp } from './ui.js?v=24'
+import { renderApp } from './ui.js?v=25'
 
 let state = loadState()
 let flash = ''
 
 function persist() {
-  saveState(state)
-  render()
+  Promise.resolve(saveState(state)).then(() => render()).catch(err => fail(err))
 }
+
+loadStateAsync().then(saved => {
+  state = saved
+  render()
+})
 
 function render() {
   document.getElementById('app').innerHTML = renderApp(state, flash)
@@ -269,6 +274,19 @@ const actions = {
     const input = document.getElementById('restore-file')
     if (input) input.click()
   },
+  'import-v7'() {
+    const input = document.getElementById('import-file')
+    if (input) input.click()
+  },
+  'restore-import'() {
+    loadPrivateFile().then(text => {
+      if (!text) throw new Error('En este navegador no hay una copia importada.')
+      state = importV7(JSON.parse(text))
+      flash = 'Volvió la copia importada. Las pruebas hechas después se descartaron.'
+      location.hash = '#/inicio'
+      persist()
+    }).catch(err => fail(err))
+  },
   'user-menu'() {
     state.menuOpen = !state.menuOpen
   },
@@ -288,7 +306,7 @@ document.body.addEventListener('click', event => {
   flash = ''
   try {
     run(el)
-    const quiet = el.dataset.action === 'export' || el.dataset.action === 'excel' || el.dataset.action === 'backup' || el.dataset.action === 'restore'
+    const quiet = el.dataset.action === 'export' || el.dataset.action === 'excel' || el.dataset.action === 'backup' || el.dataset.action === 'restore' || el.dataset.action === 'import-v7' || el.dataset.action === 'restore-import'
     if (!quiet) persist()
     else if (el.dataset.action !== 'restore') render()
   } catch (err) {
@@ -317,6 +335,25 @@ document.body.addEventListener('change', event => {
 })
 
 document.body.addEventListener('change', event => {
+  if (event.target.id === 'import-file' && event.target.files[0]) {
+    const file = event.target.files[0]
+    const reader = new FileReader()
+    reader.onload = () => {
+      try {
+        const text = String(reader.result)
+        state = importV7(JSON.parse(text))
+        savePrivateFile(text).catch(() => {})
+        flash = 'Copia lista en este navegador. La aplicación vigente no se modificó.'
+        location.hash = '#/inicio'
+        persist()
+      } catch (err) {
+        fail(err)
+      }
+    }
+    reader.readAsText(file)
+    event.target.value = ''
+    return
+  }
   if (event.target.id !== 'restore-file' || !event.target.files[0]) return
   const file = event.target.files[0]
   const reader = new FileReader()

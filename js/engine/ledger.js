@@ -11,6 +11,8 @@ export const ACCOUNTS = [
   { id: 'klar_2026_11', name: 'Klar Noviembre 2026', kind: 'asset', physical: true, reserve: false, pool: 'klar' },
   { id: 'klar_2026_12', name: 'Klar Diciembre 2026', kind: 'asset', physical: true, reserve: false, pool: 'klar' },
   { id: 'remnants', name: 'Remanentes de meses anteriores', kind: 'asset', physical: true, reserve: false, pool: 'klar' },
+  { id: 'klar_open', name: 'Apartado Klar sin destino', kind: 'asset', physical: true, reserve: false, pool: 'klar' },
+  { id: 'transfer_open', name: 'Transferencias sin apartado', kind: 'asset', physical: true, reserve: false, pool: 'otro' },
   { id: 'cxc', name: 'Cuentas por cobrar', kind: 'asset', physical: false },
   { id: 'advances', name: 'Anticipos a proveedores', kind: 'asset', physical: false },
   { id: 'inv_bag_cubo', name: 'Bolsas vacías cubo', kind: 'asset', physical: false },
