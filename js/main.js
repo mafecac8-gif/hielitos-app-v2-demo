@@ -6,7 +6,8 @@ import {
 } from './engine/ops.js'
 import { loadState, resetDemo, saveState } from './store.js'
 import { reportCsv } from './engine/selectors.js'
-import { renderApp } from './ui.js?v=22'
+import { workbookXml } from './engine/excel.js'
+import { renderApp } from './ui.js?v=23'
 
 let state = loadState()
 let flash = ''
@@ -54,7 +55,14 @@ const actions = {
       idempotencyKey: 'ui-sale-' + Date.now()
     }
     if (price) input.priceCents = parseMoneyToCents(price)
+    if (val('f-kind') === 'donacion') input.donation = true
     const cust = state.customers.find(c => c.id === input.customerId)
+    if (input.donation) {
+      const sale = saleCreate(state, input)
+      flash = 'Donación ' + sale.id + ' registrada. No hay ingreso.'
+      location.hash = '#/ventas/' + sale.id
+      return
+    }
     if (pay === 'efectivo' && cust && cust.group === 'ss') {
       throw new Error('Súper Sánchez se cobra solo por transferencia.')
     }
@@ -115,15 +123,47 @@ const actions = {
       const second = parseMoneyToCents(val('g-c2'))
       if (second > 0) payments.push({ accountId: val('g-a2'), cents: second })
     }
+    if (val('g-a3') && val('g-c3')) {
+      const third = parseMoneyToCents(val('g-c3'))
+      if (third > 0) payments.push({ accountId: val('g-a3'), cents: third })
+    }
     expenseCreate(state, {
       date: val('g-date') || state.clock,
+      payDate: val('g-pay') || val('g-date') || state.clock,
+      period: val('g-period') || (val('g-date') || state.clock).slice(0, 7),
+      supplier: val('g-supplier'),
       concept: val('g-concept') || 'Gasto',
+      klass: val('g-klass') || 'operativo',
+      invoiced: val('g-invoice') === 'si',
+      note: val('g-note'),
       cents: parseMoneyToCents(val('g-total')),
       payments,
       idempotencyKey: 'ui-exp-' + Date.now()
     })
     flash = 'Gasto registrado.'
-    location.hash = '#/finanzas'
+    location.hash = '#/finanzas/gastos'
+  },
+  'collect-many'() {
+    const ids = [...new Set([val('m1'), val('m2'), val('m3')].filter(Boolean))]
+    if (!ids.length) throw new Error('Elige al menos un folio.')
+    const sales = ids.map(id => state.sales.find(s => s.id === id))
+    if (sales.some(s => !s)) throw new Error('No se encontró un folio.')
+    const customerId = sales[0].customerId
+    if (sales.some(s => s.customerId !== customerId)) throw new Error('Los folios de un mismo cobro son del mismo cliente.')
+    const cust = state.customers.find(c => c.id === customerId)
+    const method = cust && cust.group === 'ss' ? 'transferencia' : val('m-method')
+    const accountId = cust && cust.group === 'ss' ? 'klar_ss' : val('m-account')
+    saleCollect(state, {
+      date: val('m-date') || state.clock,
+      customerId,
+      method,
+      accountId,
+      reference: val('m-ref'),
+      applications: sales.map(s => ({ saleId: s.id, cents: s.totalCents - s.collectedCents })),
+      idempotencyKey: 'ui-many-' + Date.now()
+    })
+    flash = 'Cobro aplicado. No se creó otra venta.'
+    location.hash = '#/ventas'
   },
   transfer() {
     transferInternal(state, {
@@ -202,6 +242,10 @@ const actions = {
     download('hielitos-demo-' + state.clock + '.csv', '\ufeff' + reportCsv(state), 'text/csv')
     flash = 'CSV del demo descargado.'
   },
+  excel() {
+    download('Hielitos_AHH_Demo_' + (state.viewMonth || state.clock.slice(0, 7)) + '.xls', workbookXml(state), 'application/vnd.ms-excel')
+    flash = 'Excel del demo descargado. Lleva Ventas, Gastos y Resumen.'
+  },
   backup() {
     download('hielitos-v2-demo-backup.json', JSON.stringify(state), 'application/json')
     flash = 'Respaldo del demo descargado.'
@@ -234,7 +278,7 @@ document.body.addEventListener('click', event => {
   flash = ''
   try {
     run(el)
-    const quiet = el.dataset.action === 'export' || el.dataset.action === 'backup' || el.dataset.action === 'restore'
+    const quiet = el.dataset.action === 'export' || el.dataset.action === 'excel' || el.dataset.action === 'backup' || el.dataset.action === 'restore'
     if (!quiet) persist()
     else if (el.dataset.action !== 'restore') render()
   } catch (err) {
@@ -245,6 +289,12 @@ document.body.addEventListener('click', event => {
 document.body.addEventListener('change', event => {
   if (event.target.id === 'period') {
     state.viewMonth = event.target.value
+    persist()
+    return
+  }
+  if (event.target.id && event.target.id.indexOf('flt-') === 0) {
+    state.filters = state.filters || {}
+    state.filters[event.target.id.slice(4)] = event.target.value
     persist()
     return
   }

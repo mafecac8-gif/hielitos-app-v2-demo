@@ -29,6 +29,7 @@ export function periodFigures(state, month) {
   let sales = 0
   let collected = 0
   let opExpense = 0
+  let prod = 0
   let cogs = 0
   let packLoss = 0
   let depreciation = 0
@@ -40,6 +41,7 @@ export function periodFigures(state, month) {
       if (line.accountId === 'expense_op' && entry.kind === 'merma') opExpense += line.debit - line.credit
       if (line.accountId === 'expense_pack' && entry.kind === 'costo_venta') cogs += line.debit - line.credit
       if (line.accountId === 'expense_pack' && entry.kind === 'merma_empaque') packLoss += line.debit - line.credit
+      if (line.accountId === 'expense_prod' && entry.kind === 'costo_produccion') prod += line.debit - line.credit
       if (line.accountId === 'expense_dep') depreciation += line.debit - line.credit
       if (entry.kind === 'cobro' && line.debit > 0) collected += line.debit
     }
@@ -48,12 +50,68 @@ export function periodFigures(state, month) {
     sales,
     collected,
     opExpense,
+    prod,
     cogs,
     packLoss,
     pack: cogs + packLoss,
     depreciation,
-    operating: sales - opExpense - cogs - packLoss,
+    operating: sales - opExpense - prod - cogs - packLoss,
     quality: depreciation > 0 ? 'definitivo_parcial' : 'sin_depreciacion'
+  }
+}
+
+export function salesSummary(state, month) {
+  const own = state.sales.filter(s =>
+    monthOf(s.date) === month && !s.cancelled && !s.excluded && s.quality === 'verificado'
+  )
+  const billed = own.filter(s => !s.donation)
+  const generated = billed.reduce((n, s) => n + s.totalCents, 0)
+  const bags = billed.reduce((n, s) => n + s.qty, 0)
+  const donatedBags = own.filter(s => s.donation).reduce((n, s) => n + s.qty, 0)
+  let cashSales = 0
+  let transferSales = 0
+  let credit = 0
+  for (const sale of billed) {
+    let cash = 0
+    let transfer = 0
+    for (const col of state.collections) {
+      for (const app of col.applications) {
+        if (app.saleId !== sale.id) continue
+        if (col.method === 'efectivo') cash += app.cents
+        else transfer += app.cents
+      }
+    }
+    cashSales += cash
+    transferSales += transfer
+    credit += sale.totalCents - sale.collectedCents
+  }
+  let collected = 0
+  let prior = 0
+  let ss = 0
+  let publicTransfer = 0
+  for (const col of state.collections) {
+    if (monthOf(col.date) !== month) continue
+    collected += col.cents
+    const cust = state.customers.find(c => c.id === col.customerId)
+    if (cust && cust.group === 'ss' && col.method === 'transferencia') ss += col.cents
+    else if (col.method === 'transferencia') publicTransfer += col.cents
+    for (const app of col.applications) {
+      const sale = state.sales.find(s => s.id === app.saleId)
+      if (sale && monthOf(sale.date) < month) prior += app.cents
+    }
+  }
+  return {
+    generated,
+    bags,
+    donatedBags,
+    cashSales,
+    transferSales,
+    credit,
+    collected,
+    prior,
+    ss,
+    publicTransfer,
+    avg: bags ? Math.round(generated / bags) : null
   }
 }
 
@@ -68,6 +126,9 @@ export function bagFund(state, month) {
       if (line.accountId === 'cash_bags' && line.debit > 0) constituted += line.debit
     }
   }
+  const orders = (state.purchaseOrders || []).filter(p => !month || monthOf(p.date) === month)
+  const advances = orders.reduce((n, p) => n + (p.advanceOpen || 0), 0)
+  const received = orders.reduce((n, p) => n + (p.receivedQty || 0), 0)
   return {
     sold,
     costCents: state.bagCostCents,
@@ -75,7 +136,10 @@ export function bagFund(state, month) {
     constituted,
     pending: Math.max(0, required - constituted),
     balance: rawNet(state, 'cash_bags'),
-    historicalNote: 'El costo histórico del inventario no se sustituye por los $1.65 de reposición.'
+    orders: orders.length,
+    advances,
+    received,
+    historicalNote: 'La reserva de reposición no sustituye el costo de las bolsas que ya están en inventario.'
   }
 }
 
@@ -208,7 +272,7 @@ export function profitability(state, month) {
     operating: figs.operating,
     missing,
     definitive: false,
-    note: 'La luz y el agua no se prorratean por bolsa: no hay consumo medido. El costo por bolsa es solo el empaque que entró al hielo terminado.'
+    note: 'El empaque por bolsa no es el costo total ni la utilidad. Luz y agua no tienen medición por bolsa.'
   }
 }
 

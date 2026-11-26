@@ -23,6 +23,8 @@ export const ACCOUNTS = [
   { id: 'capital', name: 'Capital', kind: 'equity', physical: false },
   { id: 'revenue', name: 'Ingresos por ventas', kind: 'income', physical: false },
   { id: 'expense_op', name: 'Gastos operativos', kind: 'expense', physical: false },
+  { id: 'expense_prod', name: 'Costos productivos', kind: 'expense', physical: false },
+  { id: 'financing', name: 'Financiamiento', kind: 'expense', physical: false },
   { id: 'expense_pack', name: 'Costo de empaque consumido', kind: 'expense', physical: false },
   { id: 'expense_dep', name: 'Depreciación', kind: 'expense', physical: false },
   { id: 'recon_diff', name: 'Diferencias de conciliación', kind: 'expense', physical: false }

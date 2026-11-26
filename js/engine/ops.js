@@ -37,6 +37,10 @@ function scorePrice(p) {
 }
 
 function syncPayStatus(sale) {
+  if (sale.donation) {
+    sale.payStatus = 'donacion'
+    return
+  }
   if (sale.cancelled) {
     sale.payStatus = 'pendiente'
     return
@@ -48,6 +52,11 @@ function syncPayStatus(sale) {
 
 function maybeClose(sale, cust) {
   if (sale.cancelled) return
+  if (sale.donation && sale.delivery === 'entregado') {
+    sale.admin = 'cerrado'
+    sale.closed = true
+    return
+  }
   const paid = sale.payStatus === 'pagado'
   const delivered = sale.delivery === 'entregado'
   const adminOk = cust.group !== 'ss' || sale.admin === 'transferencia_recibida' || sale.admin === 'cerrado'
@@ -70,6 +79,33 @@ export function saleCreate(state, input) {
   const cust = customer(state, input.customerId)
   const qty = input.qty
   if (!Number.isInteger(qty) || qty <= 0) throw new Error('Indica las bolsas.')
+  if (input.donation) {
+    const sale = {
+      id: nextId(state, 'V'),
+      date: input.date,
+      due: input.date,
+      customerId: cust.id,
+      branchId: input.branchId || '',
+      productId: input.productId,
+      qty,
+      priceCents: 0,
+      totalCents: 0,
+      collectedCents: 0,
+      donation: true,
+      delivery: 'pendiente',
+      admin: 'registrada',
+      payStatus: 'donacion',
+      closed: false,
+      cancelled: false,
+      quality: 'verificado',
+      note: input.note || 'Donación. Sale inventario y se reconoce el costo. No hay ingreso ni cuenta por cobrar.'
+    }
+    state.sales.push(sale)
+    audit(state, 'donacion', sale.id, null, { qty, customerId: cust.id })
+    if (input.deliverNow) saleDeliver(state, { saleId: sale.id, date: input.date, idempotencyKey: 'deliver:' + sale.id })
+    if (input.idempotencyKey) state.idempotency[input.idempotencyKey] = { type: 'sale', id: sale.id }
+    return sale
+  }
   const listPrice = resolvePrice(state, input)
   let price = input.priceCents == null ? listPrice : input.priceCents
   assertCents(price, 'Precio')
@@ -210,6 +246,7 @@ export function saleCollect(state, input) {
     assertCents(app.cents, 'Cobro')
     if (app.cents <= 0) throw new Error('El cobro debe ser mayor a cero.')
     const sale = saleOf(state, app.saleId)
+    if (sale.donation) throw new Error('Una donación no se cobra.')
     if (sale.cancelled) throw new Error('No se cobra un folio cancelado.')
     if (sale.excluded || sale.quality !== 'verificado') throw new Error('Ese folio no está verificado. No se registra un cobro inventado.')
     if (sale.customerId !== cust.id) throw new Error('Los folios de un mismo cobro son del mismo cliente.')
@@ -267,24 +304,47 @@ export function expenseCreate(state, input) {
     if (!accountById(p.accountId) || !accountById(p.accountId).physical) throw new Error('El pago sale de una cuenta de dinero.')
     paid += p.cents
   }
-  if (paid > input.cents) throw new Error('Los pagos superan el gasto.')
+  if (payments.length && paid !== input.cents) throw new Error('La suma de los pagos no coincide con el total.')
+  const klass = input.klass || 'operativo'
+  if (klass === 'compra') throw new Error('Una compra de bolsas o de hielo se registra como pedido de inventario, no como gasto.')
+  if (klass === 'interno') throw new Error('Un traspaso entre cuentas no es un gasto.')
+  const period = input.period || monthOf(input.date)
+  const otherPeriod = period !== monthOf(input.date)
+  let expenseAccount = 'expense_op'
+  let kind = otherPeriod ? 'gasto_otro_periodo' : 'gasto_devengado'
+  if (klass === 'productivo') {
+    expenseAccount = 'expense_prod'
+    kind = otherPeriod ? 'gasto_otro_periodo' : 'costo_produccion'
+  }
+  if (klass === 'financiamiento') {
+    expenseAccount = 'financing'
+    kind = otherPeriod ? 'gasto_otro_periodo' : 'financiamiento'
+  }
   const exp = {
     id: nextId(state, 'G'),
     date: input.date,
+    payDate: input.payDate || (paid ? input.date : ''),
+    period,
+    supplier: input.supplier || '',
     concept: input.concept || 'Gasto',
-    category: input.category || 'operativo',
+    category: input.category || klass,
+    klass,
+    invoiced: !!input.invoiced,
+    note: input.note || '',
+    evidence: !!input.evidence,
     cents: input.cents,
     paidCents: paid,
+    payments: payments.map(p => ({ accountId: p.accountId, cents: p.cents })),
     assetId: input.assetId || '',
     entryIds: []
   }
   const accrual = postJournal(state, {
     date: input.date,
     memo: exp.concept,
-    kind: 'gasto_devengado',
+    kind,
     source: { type: 'expense', id: exp.id },
     lines: [
-      { accountId: input.expenseAccount || 'expense_op', debit: input.cents, credit: 0 },
+      { accountId: input.expenseAccount || expenseAccount, debit: input.cents, credit: 0 },
       { accountId: 'cxp', debit: 0, credit: input.cents }
     ]
   })
@@ -293,7 +353,7 @@ export function expenseCreate(state, input) {
     const lines = [{ accountId: 'cxp', debit: paid, credit: 0 }]
     for (const p of payments) lines.push({ accountId: p.accountId, debit: 0, credit: p.cents })
     const pay = postJournal(state, {
-      date: input.date,
+      date: exp.payDate || input.date,
       memo: 'Pago ' + exp.concept,
       kind: 'pago',
       source: { type: 'expense', id: exp.id },
@@ -1017,9 +1077,18 @@ export function closeMonth(state, input) {
       balances[line.accountId] = (balances[line.accountId] || 0) + line.debit - line.credit
     }
   }
-  const ar = state.sales.filter(s => !s.cancelled && s.collectedCents < s.totalCents).map(s => ({
+  const ar = state.sales.filter(s => !s.cancelled && !s.donation && s.collectedCents < s.totalCents).map(s => ({
     saleId: s.id, debt: s.totalCents - s.collectedCents, date: s.date
   }))
+  let generated = 0
+  let collectedInMonth = 0
+  for (const sale of state.sales) {
+    if (sale.cancelled || sale.donation || monthOf(sale.date) !== month) continue
+    generated += sale.totalCents
+  }
+  for (const col of state.collections) {
+    if (monthOf(col.date) === month) collectedInMonth += col.cents
+  }
   const inventory = {}
   for (const m of state.movements) inventory[m.itemId] = theoreticalQty(state, m.itemId)
   const snap = {
@@ -1032,7 +1101,8 @@ export function closeMonth(state, input) {
     inventory,
     journalCount: state.journal.length,
     revenueNet: -rawNet(state, 'revenue'),
-    expenseOp: rawNet(state, 'expense_op')
+    expenseOp: rawNet(state, 'expense_op'),
+    cut: { generated, collectedInMonth }
   }
   state.closes.push(snap)
   audit(state, 'cerrar_mes', month, null, { journalCount: snap.journalCount })
@@ -1053,7 +1123,7 @@ export function reopenMonth(state, input) {
 export function deliveredBags(state, month) {
   let n = 0
   for (const sale of state.sales) {
-    if (sale.cancelled || sale.delivery !== 'entregado') continue
+    if (sale.cancelled || sale.donation || sale.delivery !== 'entregado') continue
     if (month && monthOf(sale.deliveredOn || sale.date) !== month) continue
     n += sale.qty
   }

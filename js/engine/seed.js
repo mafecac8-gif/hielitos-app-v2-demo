@@ -13,7 +13,7 @@ function groupOf(t) {
 
 export function createEmpty(clock = '2026-11-26') {
   return {
-    version: 2,
+    version: 3,
     demo: true,
     clock,
     profile: 'admin',
@@ -56,7 +56,8 @@ export function createDemoState(clock = '2026-11-26') {
   state.customers = [
     { id: 'CUST-SS', name: 'Súper Sánchez', group: 'ss', credit: true, creditDays: 15, defaultAccount: 'klar_ss' },
     { id: 'CUST-REG', name: 'Abarrotes La Palma', group: 'regular', credit: true, creditDays: 7, defaultAccount: 'klar_2026_11' },
-    { id: 'CUST-EVE', name: 'Cliente de mostrador', group: 'eventual', credit: false, creditDays: 0, defaultAccount: 'cash_free' }
+    { id: 'CUST-EVE', name: 'Cliente de mostrador', group: 'eventual', credit: false, creditDays: 0, defaultAccount: 'cash_free' },
+    { id: 'CUST-FAM', name: 'Familia demo', group: 'familia', credit: true, creditDays: 30, defaultAccount: 'cash_free' }
   ]
   state.branches = [
     { id: 'BR-NORTE', customerId: 'CUST-SS', name: 'Sucursal Norte' },
@@ -127,12 +128,34 @@ export function createDemoState(clock = '2026-11-26') {
       { itemId: 'bag:cilindro', counted: 80 }
     ]
   })
+  produce(state, { date: '2026-10-20', productId: 'cubo', qty: 30, damagedBags: 0, idempotencyKey: 'prod-oct' })
+  const octubre = saleCreate(state, {
+    date: '2026-10-28', customerId: 'CUST-SS', branchId: 'BR-NORTE', productId: 'cubo', qty: 10,
+    deliverNow: true, idempotencyKey: 'ss-oct'
+  })
+  const fgOct = state.movements.filter(m => m.itemId === 'fg:cubo').reduce((n, m) => n + m.sign * m.qty, 0)
+  const bagsOct = state.movements.filter(m => m.itemId === 'bag:cubo').reduce((n, m) => n + m.sign * m.qty, 0)
+  stockCount(state, {
+    date: '2026-10-31',
+    note: 'Conteo de cierre de octubre, sin diferencia.',
+    lines: [
+      { itemId: 'fg:cubo', counted: fgOct },
+      { itemId: 'bag:cubo', counted: bagsOct }
+    ]
+  })
   closeMonth(state, { month: '2026-10' })
+  state.octoberSaleId = octubre.id
 
   produce(state, { date: '2026-11-01', productId: 'cubo', qty: 900, damagedBags: 0, idempotencyKey: 'prod-nov-1' })
   const mercado = saleCreate(state, {
     date: '2026-11-02', customerId: 'CUST-SS', branchId: 'BR-MERCADO', productId: 'cubo', qty: 300,
     deliverNow: true, idempotencyKey: 'ss-mercado'
+  })
+  saleCollect(state, {
+    date: '2026-11-05', customerId: 'CUST-SS', method: 'transferencia', accountId: 'klar_ss',
+    reference: 'SPEI-DEMO-OCT',
+    applications: [{ saleId: octubre.id, cents: octubre.totalCents }],
+    idempotencyKey: 'ss-cobro-oct'
   })
   saleCollect(state, {
     date: '2026-11-20', customerId: 'CUST-SS', method: 'transferencia', accountId: 'klar_ss',
@@ -170,9 +193,29 @@ export function createDemoState(clock = '2026-11-26') {
     idempotencyKey: 'reg-liq'
   })
   saleCreate(state, {
+    date: '2026-11-19', customerId: 'CUST-FAM', productId: 'cubo', qty: 2, deliverNow: true,
+    note: 'Cuenta familiar. El abono no la convierte en venta de contado.',
+    idempotencyKey: 'fam-nov'
+  })
+  saleCreate(state, {
+    date: '2026-11-19', customerId: 'CUST-EVE', productId: 'cubo', qty: 4, deliverNow: true,
+    donation: true, note: 'Donación ficticia de mostrador.', idempotencyKey: 'don-nov'
+  })
+  saleCreate(state, {
     date: '2026-11-18', customerId: 'CUST-EVE', productId: 'cubo', qty: 6, deliverNow: true,
     payNow: { method: 'efectivo', accountId: 'cash_free', cents: 6 * 2500 },
     idempotencyKey: 'eve-cash'
+  })
+  expenseCreate(state, {
+    date: '2026-11-16', concept: 'Reparto ficticio de un pago', category: 'operativo', cents: 42000,
+    supplier: 'Proveedor demo', period: '2026-11', invoiced: false,
+    note: 'Un solo gasto, tres fuentes. La suma coincide con el total.',
+    payments: [
+      { accountId: 'cash_free', cents: 18000 },
+      { accountId: 'remnants', cents: 9000 },
+      { accountId: 'klar_2026_10', cents: 15000 }
+    ],
+    idempotencyKey: 'gasto-tres'
   })
   expenseCreate(state, {
     date: '2026-11-18', concept: 'Electricidad de noviembre', category: 'electricidad', cents: 850000,
