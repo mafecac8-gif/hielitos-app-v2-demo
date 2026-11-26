@@ -110,6 +110,7 @@ function home(state, vm) {
     metric('#/finanzas/tesoreria', 'Dinero libre', money(vm.money.free)) +
     metric('#/finanzas/tesoreria', 'Reservado', money(vm.money.reserved)) +
     '</div>' +
+    (privateCopy ? '<p class="muted">Ventas: lo vendido en el mes, aunque no se haya cobrado. Cobros: dinero que entró en el mes. Por cobrar: lo que aún deben. Gastos: no incluyen el hielo comprado ni las bolsas que quedaron en inventario. El resultado completo está en Finanzas.</p>' : '') +
     (p ? '<section class="card"><h2>Rentabilidad</h2><div class="metrics">' +
       metric('#/finanzas/desglose/rentabilidad', 'Resultado operativo', money(p.operating)) +
       metric('#/finanzas/rentabilidad', 'Empaque por bolsa', unit(p.packPerBag)) +
