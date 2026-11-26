@@ -1,7 +1,7 @@
 import { formatMXN } from './engine/money.js'
 import { ACCOUNTS } from './engine/ledger.js'
 import { monthOf } from './engine/periods.js'
-import { availableMonths, bagFund, branchName, customerName, indicatorDetail, journey, periodFigures, salesSummary, series, viewModel } from './engine/selectors.js?v=23'
+import { accountFlow, availableMonths, bagFund, branchName, customerName, indicatorDetail, journey, originMix, periodFigures, profitability, salesSummary, series, viewModel, yieldEstimate } from './engine/selectors.js?v=24'
 import { reviewClose, snapshotOf } from './engine/ops.js'
 import { canOpen, navItems } from './nav.js?v=23'
 
@@ -91,8 +91,9 @@ function home(state, vm) {
   )
   if (pendingTasks) alerts.push('<a class="item alert warn" href="#/operaciones/tareas"><b>Actividades pendientes</b><span>' + pendingTasks + ' vencidas o de hoy</span></a>')
   if (!recon) alerts.push('<a class="item alert warn" href="#/finanzas"><b>Conciliación sin registrar</b><span>' + esc(monthLabel(vm.month)) + '. No hay saldo declarado.</span></a>')
+  const cutCash = closed ? ACCOUNTS.filter(a => a.physical).reduce((n, a) => n + (closed.balances[a.id] || 0), 0) : null
   const hero = vm.money
-    ? '<a class="hero" href="#/finanzas/tesoreria"><span>Disponible hoy</span><strong>' + money(vm.money.consolidated) + '</strong><em>' + (closed ? 'Este saldo es el de hoy, no el del mes cerrado' : 'Ver cuentas y apartados') + '</em></a>'
+    ? '<a class="hero" href="#/finanzas/tesoreria"><span>Disponible hoy</span><strong>' + money(vm.money.consolidated) + '</strong><em>' + (closed ? 'Al cierre de ' + monthLabel(vm.month) + ' había ' + money(cutCash) : 'Ver cuentas y apartados') + '</em></a>'
     : ''
   const metric = (href, label, value) => '<a class="metric" href="' + href + '"><span>' + esc(label) + '</span><b>' + value + '</b></a>'
   const unit = (value) => value == null ? 'No disponible' : money(value)
@@ -102,18 +103,22 @@ function home(state, vm) {
     metric('#/ventas', 'Ventas generadas', money(f.sales)) +
     metric('#/ventas', 'Cobros del periodo', money(f.collected)) +
     metric('#/ventas', closed ? 'Por cobrar al corte' : 'Cuentas por cobrar', money(cxc)) +
-    metric('#/finanzas/desglose/gastos', 'Gastos del mes', money(f.opExpense)) +
+    metric('#/finanzas/gastos', 'Gastos del mes', money(f.opExpense)) +
+    metric('#/finanzas/tesoreria', 'Dinero libre', money(vm.money.free)) +
+    metric('#/finanzas/tesoreria', 'Reservado', money(vm.money.reserved)) +
     '</div>' +
     (p ? '<section class="card"><h2>Rentabilidad</h2><div class="metrics">' +
       metric('#/finanzas/desglose/rentabilidad', 'Resultado operativo', money(p.operating)) +
       metric('#/finanzas/rentabilidad', 'Empaque por bolsa', unit(p.packPerBag)) +
       metric('#/finanzas/rentabilidad', 'Margen bruto por bolsa', unit(p.marginPerBag)) +
+      metric('#/finanzas/rentabilidad', 'Margen bruto', money(p.gross)) +
+      metric('#/finanzas/rentabilidad', 'Hielo comprado', p.externalCost == null ? 'Sin compras' : money(p.externalCost)) +
       '</div><p class="muted">' + esc(p.note) + '</p>' + chart(state) + '</section>' : '') +
     '<section class="card"><h2>Control operativo</h2><div class="metrics">' +
     '<a class="metric" href="#/operaciones/conteo"><span>Inventario disponible</span><b>' + (cubo ? cubo.available + ' cubo' : '—') + '</b></a>' +
     (vm.bag ? metric('#/finanzas/desglose/bolsas', 'Fondo de bolsas', money(vm.bag.balance)) : '') +
     '</div><p class="muted">El inventario es el teórico menos lo comprometido. El último conteo no es una medición en vivo.</p></section>' +
-    '<h2>Requiere atención</h2><div class="stack">' + (alerts.join('') || '<p class="muted">Nada pendiente en este corte.</p>') + '</div>'
+    '<details class="block" open><summary><span>Requiere atención</span></summary><div class="stack">' + (alerts.join('') || '<p class="muted">Nada pendiente en este corte.</p>') + '</div></details>'
 }
 
 function myDay(state) {
@@ -234,6 +239,7 @@ function saleForm(state) {
     '<label>Bolsas</label><input id="f-qty" type="number" min="1" value="10">' +
     '<label>Precio unitario, si vas a usar el del catálogo déjalo vacío</label><input id="f-price" inputmode="decimal" placeholder="19.00">' +
     '<label>Entregar ahora</label><select id="f-deliver"><option value="si">Sí</option><option value="no">No</option></select>' +
+    '<label>Origen del hielo</label><select id="f-origin"><option value="propia">Producción propia</option><option value="externa">Comprado a un tercero</option></select>' +
     '<label>Cobrar ahora</label><select id="f-pay"><option value="no">No, queda a crédito</option><option value="efectivo">Sí, efectivo</option><option value="transferencia">Sí, transferencia</option></select>' +
     '<div class="actions"><button class="btn" type="button" data-action="sale-create">Guardar folio</button><a class="btn-ghost" href="#/ventas">Volver</a></div>'
 }
@@ -305,8 +311,16 @@ function treasuryPage(state, vm) {
   if (!vm.money) return pageHead('Tesorería', 'Sin importes en esta vista.')
   const klar = vm.money.accounts.filter(a => a.pool === 'klar')
   const cash = vm.money.accounts.filter(a => a.pool === 'efectivo')
-  const line = a => '<div class="item"><div class="row"><b>' + esc(a.name) + '</b><span>' + money(a.cents) + '</span></div></div>'
-  return pageHead('Tesorería', 'Cada apartado es dinero separado. El total ya los incluye.') +
+  const line = a => {
+    const flow = accountFlow(state, a.id, vm.month)
+    const est = a.pool === 'klar' ? yieldEstimate(state, a.id, vm.month) : null
+    return '<div class="item"><div class="row"><b>' + esc(a.name) + '</b><span>' + money(a.cents) + '</span></div>' +
+      '<div class="muted">' + (a.reserve ? 'Reserva' : 'Dinero separado') + ' · Inicial ' + money(flow.opening) + ' · Entradas ' + money(flow.inn) + ' · Salidas ' + money(flow.out) + '</div>' +
+      (est && est.annualBps ? '<div class="muted">Tasa ejemplo ' + (est.annualBps / 100) + '% anual · proyección del mes ' + money(est.monthly) + ' · acreditado ' + money(est.received) + '</div>' : '') +
+      (flow.reconciled == null ? '' : '<div class="muted">Contado ' + money(flow.reconciled) + ' · diferencia ' + money(flow.difference) + '</div>') +
+      '</div>'
+  }
+  return pageHead('Tesorería', 'Cada apartado es dinero separado. El total ya los incluye. La proyección de Klar no entra al saldo.') +
     '<div class="metrics"><div class="metric"><span>Disponible</span><b>' + money(vm.money.consolidated) + '</b></div><div class="metric"><span>Libre</span><b>' + money(vm.money.free) + '</b></div></div>' +
     '<h2>Efectivo</h2><div class="stack">' + cash.map(line).join('') + '</div>' +
     '<h2>Klar</h2><div class="stack">' + klar.map(line).join('') + '</div>' +
@@ -435,7 +449,10 @@ function profitPage(state, vm) {
     row('Margen bruto', money(f.sales - f.cogs), 'Ventas menos ese empaque') +
     row('Gastos operativos', money(f.opExpense), 'Luz y agua siguen aquí: no hay medición por bolsa') +
     row('Costos productivos asignados', money(f.prod || 0), f.prod ? '' : 'Estimado pendiente. No se inventa un costo por bolsa.') +
-    row('Resultado operativo', money(f.operating), '') +
+    row('Resultado operativo', money(f.operating), f.sales ? 'Margen operativo ' + (p.marginPct == null ? '—' : p.marginPct + '%') : '') +
+    row('Rendimientos acreditados', money(f.financial || 0), 'Solo lo que ya entró a la cuenta. La proyección no se suma.') +
+    row('Después de rendimientos', money(f.afterFinancial || f.operating), '') +
+    row('Costo de hielo comprado', p.externalCost == null ? 'Sin compras en el periodo' : money(p.externalCost) + ' por bolsa', 'Se reconoce al vender. No vuelve a ser gasto operativo.') +
     row('Empaque por bolsa producida', p.packPerBag == null ? '—' : money(p.packPerBag), 'No es la utilidad de la bolsa') +
     row('Depreciación', money(f.depreciation), 'Se muestra y no se resta otra vez') +
     '</div>'
@@ -497,7 +514,12 @@ function reconcilePage(state) {
     esc(shortDate(r.date)) + ' · libro ' + money(r.bookCents) + ' · contado ' + money(r.declaredCents) + ' · diferencia ' + money(r.difference) + '</div>' +
     tag(r.status, r.status === 'diferencia' ? 'warn' : 'ok') + '</div>'
   ).join('') || '<p class="muted">Todavía no hay un conteo de efectivo en este demo.</p>'
+  const accounts = ACCOUNTS.filter(a => a.physical).map(a => '<option value="' + a.id + '">' + esc(a.name) + '</option>').join('')
   return pageHead('Conciliación', 'La diferencia permanece hasta un ajuste con motivo.') +
+    '<label>Cuenta</label><select id="r-account">' + accounts + '</select>' +
+    '<label>Saldo contado o confirmado</label><input id="r-amount" inputmode="decimal" placeholder="0.00">' +
+    '<label>Observación</label><input id="r-note" placeholder="Conteo de caja">' +
+    '<div class="actions"><button class="btn" type="button" data-action="reconcile">Guardar conteo</button></div>' +
     '<div class="stack">' + rows + '</div>' +
     '<p class="muted">Los importes y porcentajes de los Excel reales que aún no tienen significado confirmado siguen pendientes. No se ajustan solos.</p>' +
     '<div class="actions"><a class="btn" href="#/finanzas/cierre">Ir al cierre</a><a class="btn secondary" href="#/operaciones/conteo">Conteo de inventario</a></div>'

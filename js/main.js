@@ -1,13 +1,13 @@
 import { parseMoneyToCents } from './engine/money.js'
 import {
   bagContribute, expenseCreate, produce, purchaseCreate, purchaseReceive, saleAdvanceAdmin,
-  saleCancel, saleCollect, saleCreate, saleDeliver, stockAdjust, stockCount, taskApprove,
+  saleCancel, saleCollect, saleCreate, saleDeliver, stockAdjust, stockCount, taskApprove, reconcileDeclare,
   taskComplete, transferInternal, waste, assetService, closeMonth
 } from './engine/ops.js'
 import { loadState, resetDemo, saveState } from './store.js'
 import { reportCsv } from './engine/selectors.js'
 import { workbookXml } from './engine/excel.js'
-import { renderApp } from './ui.js?v=23'
+import { renderApp } from './ui.js?v=24'
 
 let state = loadState()
 let flash = ''
@@ -56,6 +56,7 @@ const actions = {
     }
     if (price) input.priceCents = parseMoneyToCents(price)
     if (val('f-kind') === 'donacion') input.donation = true
+    if (val('f-origin') === 'externa') input.origin = 'externa'
     const cust = state.customers.find(c => c.id === input.customerId)
     if (input.donation) {
       const sale = saleCreate(state, input)
@@ -241,6 +242,15 @@ const actions = {
   export() {
     download('hielitos-demo-' + state.clock + '.csv', '\ufeff' + reportCsv(state), 'text/csv')
     flash = 'CSV del demo descargado.'
+  },
+  reconcile() {
+    reconcileDeclare(state, {
+      date: state.clock,
+      accountId: val('r-account'),
+      declaredCents: parseMoneyToCents(val('r-amount') || '0'),
+      evidence: val('r-note')
+    })
+    flash = 'Conteo guardado. Si hay diferencia, sigue visible.'
   },
   excel() {
     download('Hielitos_AHH_Demo_' + (state.viewMonth || state.clock.slice(0, 7)) + '.xls', workbookXml(state), 'application/vnd.ms-excel')

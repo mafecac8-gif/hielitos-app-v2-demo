@@ -4,7 +4,7 @@ import {
   ACCOUNTS, accountById, assertCan, assertPeriodOpen, audit, nextId, postJournal, rawNet, trialTotals
 } from './ledger.js'
 import {
-  addMovement, bagItemForProduct, consumeBagValue, finishedItem, itemById, theoreticalQty
+  addMovement, bagItemForProduct, consumeBagValue, finishedItem, itemById, stockItemForSale, theoreticalQty
 } from './inventory.js'
 
 function customer(state, id) {
@@ -92,6 +92,7 @@ export function saleCreate(state, input) {
       totalCents: 0,
       collectedCents: 0,
       donation: true,
+      origin: 'propia',
       delivery: 'pendiente',
       admin: 'registrada',
       payStatus: 'donacion',
@@ -137,6 +138,7 @@ export function saleCreate(state, input) {
     closed: false,
     cancelled: false,
     quality: 'verificado',
+    origin: input.origin === 'externa' ? 'externa' : 'propia',
     note: input.note || ''
   }
   const accrual = postJournal(state, {
@@ -177,8 +179,9 @@ export function saleDeliver(state, input) {
   if (sale.cancelled) throw new Error('El folio está cancelado.')
   if (sale.delivery === 'entregado') return sale
   assertPeriodOpen(state, input.date || sale.date)
-  const itemId = finishedItem(sale.productId)
+  const itemId = stockItemForSale(sale)
   const cogs = consumeBagValue(state, itemId, sale.qty)
+  const cogsAccount = sale.origin === 'externa' ? 'expense_goods' : 'expense_pack'
   if (cogs > 0) {
     postJournal(state, {
       date: input.date || sale.date,
@@ -186,15 +189,16 @@ export function saleDeliver(state, input) {
       kind: 'costo_venta',
       source: { type: 'sale', id: sale.id },
       lines: [
-        { accountId: 'expense_pack', debit: cogs, credit: 0 },
+        { accountId: cogsAccount, debit: cogs, credit: 0 },
         { accountId: itemById(itemId).valueAccount, debit: 0, credit: cogs }
       ]
     })
   }
   sale.cogsCents = cogs
+  sale.cogsAccount = cogsAccount
   addMovement(state, {
     date: input.date || sale.date,
-    itemId: finishedItem(sale.productId),
+    itemId,
     qty: sale.qty,
     sign: -1,
     kind: 'entrega',
@@ -634,7 +638,7 @@ export function saleAmend(state, input) {
     const diff = qty - sale.qty
     addMovement(state, {
       date: state.clock,
-      itemId: finishedItem(sale.productId),
+      itemId: stockItemForSale(sale),
       qty: Math.abs(diff),
       sign: diff > 0 ? -1 : 1,
       kind: 'reversion',
@@ -688,14 +692,14 @@ export function saleCancel(state, input) {
         kind: 'reversion',
         source: { type: 'sale', id: sale.id },
         lines: [
-          { accountId: itemById(finishedItem(sale.productId)).valueAccount, debit: cogs, credit: 0 },
-          { accountId: 'expense_pack', debit: 0, credit: cogs }
+          { accountId: itemById(stockItemForSale(sale)).valueAccount, debit: cogs, credit: 0 },
+          { accountId: sale.cogsAccount || 'expense_pack', debit: 0, credit: cogs }
         ]
       })
     }
     addMovement(state, {
       date: input.date || state.clock,
-      itemId: finishedItem(sale.productId),
+      itemId: stockItemForSale(sale),
       qty: sale.qty,
       sign: 1,
       kind: 'reversion',
@@ -743,8 +747,8 @@ export function saleReturn(state, input) {
       kind: 'reversion',
       source: { type: 'return', id: sale.id },
       lines: [
-        { accountId: itemById(finishedItem(sale.productId)).valueAccount, debit: cogs, credit: 0 },
-        { accountId: 'expense_pack', debit: 0, credit: cogs }
+        { accountId: itemById(stockItemForSale(sale)).valueAccount, debit: cogs, credit: 0 },
+        { accountId: sale.cogsAccount || 'expense_pack', debit: 0, credit: cogs }
       ]
     })
     sale.cogsCents -= cogs
@@ -998,6 +1002,33 @@ export function postDepreciation(state, input) {
   return { type: 'journal', id: entry.id, amount }
 }
 
+export function postYield(state, input) {
+  const prior = taken(state, input.idempotencyKey)
+  if (prior) return prior
+  assertCan(state, 'reconcile')
+  assertPeriodOpen(state, input.date)
+  assertCents(input.cents, 'Rendimiento')
+  if (input.cents <= 0) throw new Error('El rendimiento recibido debe ser mayor a cero.')
+  const account = accountById(input.accountId)
+  if (!account || !account.physical) throw new Error('El rendimiento entra a una cuenta de dinero.')
+  const entry = postJournal(state, {
+    date: input.date,
+    memo: input.memo || 'Rendimiento acreditado',
+    kind: 'rendimiento',
+    source: { type: 'yield', id: input.accountId },
+    lines: [
+      { accountId: input.accountId, debit: input.cents, credit: 0 },
+      { accountId: 'financial_income', debit: 0, credit: input.cents }
+    ]
+  })
+  const row = { id: entry.id, date: input.date, accountId: input.accountId, cents: input.cents, estimated: false }
+  state.yields = state.yields || []
+  state.yields.push(row)
+  audit(state, 'rendimiento', entry.id, null, { cents: input.cents, accountId: input.accountId })
+  if (input.idempotencyKey) state.idempotency[input.idempotencyKey] = { type: 'yield', id: entry.id }
+  return row
+}
+
 export function reconcileDeclare(state, input) {
   assertCan(state, 'reconcile')
   assertCents(input.declaredCents, 'Saldo declarado')
@@ -1124,6 +1155,7 @@ export function deliveredBags(state, month) {
   let n = 0
   for (const sale of state.sales) {
     if (sale.cancelled || sale.donation || sale.delivery !== 'entregado') continue
+    if (sale.origin === 'externa' && !(state.policies && state.policies.bagOnExternal === true)) continue
     if (month && monthOf(sale.deliveredOn || sale.date) !== month) continue
     n += sale.qty
   }

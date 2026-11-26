@@ -32,6 +32,7 @@ export function periodFigures(state, month) {
   let prod = 0
   let cogs = 0
   let packLoss = 0
+  let financial = 0
   let depreciation = 0
   for (const entry of state.journal) {
     if (!inMonth(entry.date, month)) continue
@@ -39,7 +40,8 @@ export function periodFigures(state, month) {
       if (line.accountId === 'revenue') sales += line.credit - line.debit
       if (line.accountId === 'expense_op' && entry.kind === 'gasto_devengado') opExpense += line.debit - line.credit
       if (line.accountId === 'expense_op' && entry.kind === 'merma') opExpense += line.debit - line.credit
-      if (line.accountId === 'expense_pack' && entry.kind === 'costo_venta') cogs += line.debit - line.credit
+      if ((line.accountId === 'expense_pack' || line.accountId === 'expense_goods') && entry.kind === 'costo_venta') cogs += line.debit - line.credit
+      if (line.accountId === 'financial_income') financial += line.credit - line.debit
       if (line.accountId === 'expense_pack' && entry.kind === 'merma_empaque') packLoss += line.debit - line.credit
       if (line.accountId === 'expense_prod' && entry.kind === 'costo_produccion') prod += line.debit - line.credit
       if (line.accountId === 'expense_dep') depreciation += line.debit - line.credit
@@ -55,7 +57,9 @@ export function periodFigures(state, month) {
     packLoss,
     pack: cogs + packLoss,
     depreciation,
+    financial,
     operating: sales - opExpense - prod - cogs - packLoss,
+    afterFinancial: sales - opExpense - prod - cogs - packLoss + financial,
     quality: depreciation > 0 ? 'definitivo_parcial' : 'sin_depreciacion'
   }
 }
@@ -144,7 +148,7 @@ export function bagFund(state, month) {
 }
 
 export function inventoryView(state) {
-  return ['fg:cubo', 'fg:cilindro', 'bag:cubo', 'bag:cilindro'].map(id => {
+  return ['fg:cubo', 'fg:cubo-ext', 'fg:cilindro', 'fg:cilindro-ext', 'bag:cubo', 'bag:cilindro'].map(id => {
     const theoretical = theoreticalQty(state, id)
     const committed = committedQty(state, id)
     const count = lastCount(state, id)
@@ -256,6 +260,8 @@ export function profitability(state, month) {
   const runs = state.productions.filter(p => inMonth(p.date, month))
   const produced = runs.reduce((s, p) => s + p.qty, 0)
   const producedValue = runs.reduce((s, p) => s + (p.goodValueCents == null ? p.valueCents : p.goodValueCents), 0)
+  const mix = originMix(state, month)
+  const soldUnits = mix.ownQty + mix.extQty
   const sold = deliveredBags(state, month)
   const missing = []
   if (!produced) missing.push('unidades producidas')
@@ -266,13 +272,97 @@ export function profitability(state, month) {
     sold,
     producedValue,
     packPerBag: produced ? Math.round(producedValue / produced) : null,
-    avgPrice: sold ? Math.round(figs.sales / sold) : null,
-    marginPerBag: sold ? Math.round((figs.sales - figs.cogs) / sold) : null,
+    avgPrice: soldUnits ? Math.round(figs.sales / soldUnits) : null,
+    marginPerBag: soldUnits ? Math.round((figs.sales - figs.cogs) / soldUnits) : null,
     cogs: figs.cogs,
     operating: figs.operating,
     missing,
     definitive: false,
-    note: 'El empaque por bolsa no es el costo total ni la utilidad. Luz y agua no tienen medición por bolsa.'
+    externalQty: mix.extQty,
+    externalCost: mix.externalUnit,
+    boughtQty: mix.boughtQty,
+    gross: figs.sales - figs.cogs,
+    marginPct: figs.sales ? Math.round((figs.operating * 10000) / figs.sales) / 100 : null,
+    note: 'El empaque por bolsa no es el costo total. Luz, agua y mano de obra no están medidas: el costo de producción se muestra como parcial.'
+  }
+}
+
+export function accountFlow(state, accountId, month) {
+  let opening = 0
+  let inn = 0
+  let out = 0
+  let transfersIn = 0
+  let transfersOut = 0
+  let yieldIn = 0
+  for (const entry of state.journal) {
+    const when = monthOf(entry.date)
+    for (const line of entry.lines) {
+      if (line.accountId !== accountId) continue
+      const delta = line.debit - line.credit
+      if (when < month) opening += delta
+      else if (when === month) {
+        if (entry.kind === 'traspaso') {
+          if (delta > 0) transfersIn += delta
+          else transfersOut += -delta
+        } else if (entry.kind === 'rendimiento' && delta > 0) yieldIn += delta
+        else if (delta > 0) inn += delta
+        else out += -delta
+      }
+    }
+  }
+  const expected = opening + inn - out + transfersIn - transfersOut + yieldIn
+  const recon = (state.reconciliations || []).filter(r => r.accountId === accountId && monthOf(r.date) === month)
+  const last = recon.length ? recon[recon.length - 1] : null
+  return {
+    opening, inn, out, transfersIn, transfersOut, yieldIn, expected,
+    reconciled: last ? last.declaredCents : null,
+    difference: last ? last.difference : null,
+    reconStatus: last ? last.status : ''
+  }
+}
+
+export function yieldEstimate(state, accountId, month) {
+  const rates = (state.yieldRates || []).filter(r => r.accountId === accountId && r.from <= month + '-31')
+  const rate = rates.length ? rates[rates.length - 1] : null
+  const flow = accountFlow(state, accountId, month)
+  if (!rate) return { annualBps: null, monthly: null, received: flow.yieldIn }
+  const monthly = divRound(flow.opening * rate.annualBps, 120000)
+  return { annualBps: rate.annualBps, monthly, received: flow.yieldIn, from: rate.from, note: rate.note || '' }
+}
+
+function divRound(numerator, denominator) {
+  const neg = numerator < 0
+  const n = Math.abs(numerator)
+  const q = Math.floor(n / denominator)
+  const r = n % denominator
+  const rounded = q + (r * 2 >= denominator ? 1 : 0)
+  return neg ? -rounded : rounded
+}
+
+export function originMix(state, month) {
+  let ownQty = 0
+  let extQty = 0
+  let ownSales = 0
+  let extSales = 0
+  let extCogs = 0
+  for (const sale of state.sales) {
+    if (sale.cancelled || sale.donation || monthOf(sale.date) !== month) continue
+    if (sale.origin === 'externa') {
+      extQty += sale.qty
+      extSales += sale.totalCents
+      extCogs += sale.cogsCents || 0
+    } else {
+      ownQty += sale.qty
+      ownSales += sale.totalCents
+    }
+  }
+  const produced = state.productions.filter(p => monthOf(p.date) === month).reduce((n, p) => n + p.qty, 0)
+  const bought = state.purchaseOrders.filter(p => monthOf(p.date) === month && String(p.itemId).indexOf('-ext') >= 0)
+  const boughtQty = bought.reduce((n, p) => n + p.receivedQty, 0)
+  const boughtCost = bought.reduce((n, p) => n + p.receivedQty * p.unitCents, 0)
+  return {
+    produced, ownQty, extQty, ownSales, extSales, extCogs, boughtQty,
+    externalUnit: boughtQty ? Math.round(boughtCost / boughtQty) : null
   }
 }
 

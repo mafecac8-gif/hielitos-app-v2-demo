@@ -4,7 +4,7 @@ import { postJournal } from './ledger.js'
 import { addMovement } from './inventory.js'
 import {
   assetService, bagContribute, closeMonth, ensureTasks, expenseCreate, produce, purchaseCreate,
-  purchasePay, purchaseReceive, saleCollect, saleCreate, saleDeliver, stockCount, waste
+  purchasePay, purchaseReceive, saleCollect, saleCreate, saleDeliver, stockCount, waste, postYield
 } from './ops.js'
 
 function groupOf(t) {
@@ -13,7 +13,7 @@ function groupOf(t) {
 
 export function createEmpty(clock = '2026-11-26') {
   return {
-    version: 3,
+    version: 4,
     demo: true,
     clock,
     profile: 'admin',
@@ -47,7 +47,11 @@ export function createEmpty(clock = '2026-11-26') {
     audit: [],
     quality: [],
     thresholds: { 'fg:cubo': 20, 'fg:cilindro': 8 },
-    utilities: { kwh: null, water: null }
+    utilities: { kwh: null, water: null },
+    policies: { bagOnExternal: null },
+    yieldRates: [],
+    yields: [],
+    outages: []
   }
 }
 
@@ -56,7 +60,8 @@ export function createDemoState(clock = '2026-11-26') {
   state.customers = [
     { id: 'CUST-SS', name: 'Súper Sánchez', group: 'ss', credit: true, creditDays: 15, defaultAccount: 'klar_ss' },
     { id: 'CUST-REG', name: 'Abarrotes La Palma', group: 'regular', credit: true, creditDays: 7, defaultAccount: 'klar_2026_11' },
-    { id: 'CUST-EVE', name: 'Cliente de mostrador', group: 'eventual', credit: false, creditDays: 0, defaultAccount: 'cash_free' },
+    { id: 'CUST-EVE', name: 'Cliente de mostrador', group: 'mostrador', credit: false, creditDays: 0, defaultAccount: 'cash_free' },
+    { id: 'CUST-EVT', name: 'Cliente eventual', group: 'eventual', credit: false, creditDays: 0, defaultAccount: 'cash_free' },
     { id: 'CUST-FAM', name: 'Familia demo', group: 'familia', credit: true, creditDays: 30, defaultAccount: 'cash_free' }
   ]
   state.branches = [
@@ -243,6 +248,25 @@ export function createDemoState(clock = '2026-11-26') {
   assetService(state, {
     date: '2026-11-19', assetId: 'CON-01', kind: 'reparacion', note: 'Cambio de empaque de puerta',
     cents: 15000, from: 'cash_free', idempotencyKey: 'mant-con-01'
+  })
+  state.yieldRates = [
+    { accountId: 'klar_ss', annualBps: 800, from: '2026-01-01', note: 'Ejemplo del demo: 8% anual. No es un estado de cuenta.' },
+    { accountId: 'klar_2026_11', annualBps: 1500, from: '2026-11-01', note: 'Ejemplo del demo: 15% anual. La tasa se puede cambiar.' }
+  ]
+  const hielo = purchaseCreate(state, {
+    date: '2026-11-06', number: 'PED-HIELO', supplier: 'Hielo del vecino', itemId: 'fg:cubo-ext',
+    qty: 20, unitCents: 1600, extraCents: 0, eta: '2026-11-06'
+  })
+  purchasePay(state, { date: '2026-11-06', purchaseId: hielo.id, cents: hielo.totalCents, accountId: 'cash_free', idempotencyKey: 'hielo-pay' })
+  purchaseReceive(state, { date: '2026-11-06', purchaseId: hielo.id, qty: 20, idempotencyKey: 'hielo-rcv' })
+  saleCreate(state, {
+    date: '2026-11-07', customerId: 'CUST-SS', branchId: 'BR-CENTRO', productId: 'cubo', qty: 10,
+    origin: 'externa', deliverNow: true, note: 'Hielo comprado para cubrir un paro ficticio.', idempotencyKey: 'ss-ext'
+  })
+  postYield(state, { date: '2026-11-25', accountId: 'klar_ss', cents: 5000, memo: 'Rendimiento demo acreditado', idempotencyKey: 'yield-nov' })
+  state.outages.push({
+    id: 'F-01', assetId: 'MAQ-01', start: '2026-11-03T08:00:00', end: '2026-11-03T16:00:00',
+    reason: 'Falla ficticia de la máquina demo.', purchaseIds: [hielo.id], expenseIds: [], ownCostReliable: false
   })
   state.quality.push({
     id: 'Q-01',
