@@ -5,10 +5,11 @@ import {
   taskComplete, transferInternal, waste, assetService, closeMonth
 } from './engine/ops.js'
 import { importV7 } from './engine/importV7.js'
+import { addMovement } from './engine/inventory.js'
 import { loadPrivateFile, loadState, loadStateAsync, resetDemo, savePrivateFile, saveState } from './store.js'
 import { reportCsv } from './engine/selectors.js'
 import { workbookXml } from './engine/excel.js'
-import { renderApp } from './ui.js?v=25'
+import { renderApp } from './ui.js?v=26'
 
 let state = loadState()
 let flash = ''
@@ -133,19 +134,38 @@ const actions = {
       const third = parseMoneyToCents(val('g-c3'))
       if (third > 0) payments.push({ accountId: val('g-a3'), cents: third })
     }
+    const choice = val('g-klass') || 'operativo'
+    const account = { inventario: 'inv_ext_cubo', empaque: 'inv_bag_cubo', reparacion: 'expense_repair', activo: 'advances' }[choice]
+    const qty = Number(val('g-qty') || 0)
+    if ((choice === 'inventario' || choice === 'empaque') && (!Number.isInteger(qty) || qty <= 0)) {
+      throw new Error('Indica cuántas bolsas entran.')
+    }
     expenseCreate(state, {
       date: val('g-date') || state.clock,
       payDate: val('g-pay') || val('g-date') || state.clock,
       period: val('g-period') || (val('g-date') || state.clock).slice(0, 7),
       supplier: val('g-supplier'),
       concept: val('g-concept') || 'Gasto',
-      klass: val('g-klass') || 'operativo',
+      klass: choice === 'financiamiento' ? 'financiamiento' : 'operativo',
+      expenseAccount: account,
       invoiced: val('g-invoice') === 'si',
       note: val('g-note'),
       cents: parseMoneyToCents(val('g-total')),
       payments,
       idempotencyKey: 'ui-exp-' + Date.now()
     })
+    if (choice === 'inventario' || choice === 'empaque') {
+      addMovement(state, {
+        date: val('g-date') || state.clock,
+        itemId: choice === 'inventario' ? 'fg:cubo-ext' : 'bag:cubo',
+        qty,
+        sign: 1,
+        kind: 'compra',
+        sourceType: 'ui',
+        sourceId: 'ui-stock-' + Date.now(),
+        allowNegative: true
+      })
+    }
     flash = 'Gasto registrado.'
     location.hash = '#/finanzas/gastos'
   },
@@ -341,7 +361,14 @@ document.body.addEventListener('change', event => {
     reader.onload = () => {
       try {
         const text = String(reader.result)
-        state = importV7(JSON.parse(text))
+        const data = JSON.parse(text)
+        if (Array.isArray(data.reportedCloses) && !Array.isArray(data.sales)) {
+          state.reportedCloses = data.reportedCloses
+          flash = 'Cierres de Excel cargados en este navegador.'
+          persist()
+          return
+        }
+        state = importV7(data)
         savePrivateFile(text).catch(() => {})
         flash = 'Copia lista en este navegador. La aplicación vigente no se modificó.'
         location.hash = '#/inicio'

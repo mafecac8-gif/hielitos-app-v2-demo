@@ -1,7 +1,8 @@
 import { formatMXN } from './engine/money.js'
 import { ACCOUNTS } from './engine/ledger.js'
 import { monthOf } from './engine/periods.js'
-import { accountFlow, availableMonths, bagFund, branchName, customerName, indicatorDetail, journey, originMix, periodFigures, profitability, salesSummary, series, viewModel, yieldEstimate } from './engine/selectors.js?v=25'
+import { accountFlow, availableMonths, bagFund, branchName, customerName, indicatorDetail, journey, originMix, periodFigures, profitability, salesSummary, series, viewModel, yieldEstimate } from './engine/selectors.js?v=26'
+import { HINTS, compareMonths, monthStatement } from './engine/statements.js?v=26'
 import { reviewClose, snapshotOf } from './engine/ops.js'
 import { canOpen, navItems } from './nav.js?v=23'
 
@@ -294,7 +295,69 @@ function saleDetail(state, id) {
     '</div>'
 }
 
+function explain(label, value, hint, body) {
+  return '<details class="block"><summary><span>' + esc(label) + '</span><b>' + value + '</b></summary><p class="muted">' + esc(hint) + '</p>' + body + '</details>'
+}
+
+function financeReal(state, vm) {
+  const s = monthStatement(state, vm.month)
+  const link = (href, title, text) => '<a class="item" href="' + href + '"><b>' + title + '</b><div class="muted">' + text + '</div></a>'
+  return pageHead('Finanzas', monthLabel(vm.month)) +
+    explain('Resultado del mes', money(s.operating), HINTS.resultado, '<p class="muted">Ventas ' + money(s.sales) + ' · Gastos ' + money(s.operatingExpenses) + ' · Costo del hielo vendido ' + money(s.cogs) + '. ' + esc(s.note) + '</p>') +
+    explain('Flujo del mes', money(s.cashNet), HINTS.flujo, '<p class="muted">Entró ' + money(s.collected) + ' · Se pagó ' + money(s.paid) + '.</p>') +
+    explain('Resultado ajustado', money(s.adjusted), HINTS.ajustado, '<p class="muted">La reparación completa del mes es ' + money(s.repair) + '. La simulación de 12 meses carga ' + money(s.spread) + '.</p>') +
+    '<div class="stack" style="margin-top:12px">' +
+    link('#/finanzas/comparativo', 'Comparativo', 'Desde el primer mes del respaldo') +
+    link('#/finanzas/gastos', 'Gastos', 'Del mes ' + money(s.operatingExpenses)) +
+    link('#/finanzas/pendientes', 'Por revisar', s.pendingCount + ' movimientos') +
+    link('#/finanzas/reparaciones', 'Reparaciones', 'Confirmado ' + money(s.repair)) +
+    link('#/finanzas/tesoreria', 'Cuentas', 'Dinero reconstruido ' + money(vm.money.consolidated)) +
+    '</div>'
+}
+
+function comparePage(state) {
+  const rows = compareMonths(state).map(s =>
+    '<details class="block"><summary><span>' + esc(monthLabel(s.month)) + '</span><b>' + money(s.operating) + '</b></summary>' +
+    '<p class="muted">Ventas ' + money(s.sales) + ' · ' + s.salesQty + ' bolsas · Cobros ' + money(s.collected) + '</p>' +
+    '<p class="muted">Producción ' + s.produced + ' · Hielo comprado ' + s.externalQty + ' bolsas · ' + money(s.externalIce) + '</p>' +
+    '<p class="muted">Gastos ' + money(s.operatingExpenses) + ' · Reparación ' + money(s.repair) + ' · Ajustado ' + money(s.adjusted) + '</p>' +
+    '<p class="muted">Flujo ' + money(s.cashNet) + '. ' + esc(s.note) + '</p>' +
+    (reportedLine(state, s) ) +
+    '</details>'
+  ).join('')
+  return pageHead('Comparativo', 'Cada mes usa sus propios movimientos.') + rows
+}
+
+function reportedLine(state, statement) {
+  const row = (state.reportedCloses || []).find(r => r.month === statement.month)
+  if (!row) return '<p class="muted">Sin cierre de Excel importado para este mes.</p>'
+  const salesDiff = statement.sales - row.sales
+  const expenseDiff = statement.operatingExpenses - row.expenses
+  return '<p class="muted">Cierre original: ventas ' + money(row.sales) + ', cobrado ' + money(row.collected) + ', gastos ' + money(row.expenses) + ', resultado ' + money(row.result) + '.</p>' +
+    '<p class="muted">Diferencia de ventas ' + money(salesDiff) + '. Diferencia de gastos ' + money(expenseDiff) + '. El cierre original resta lo cobrado, no lo vendido.</p>'
+}
+
+function pendingPage(state, vm) {
+  const rows = state.expenses.filter(e => e.review === 'pendiente' && (!vm.month || e.period === vm.month || !e.period))
+  const list = rows.map(e =>
+    '<div class="item"><b>' + esc(e.original || e.concept) + '</b><div class="muted">' + money(e.cents) + ' · ' + esc(e.date) + '</div><div class="muted">' + esc(e.reason || '') + '</div></div>'
+  ).join('') || '<p class="muted">Nada pendiente en este mes.</p>'
+  return pageHead('Por revisar', 'Estas clasificaciones no se aplicaron solas.') + '<div class="stack">' + list + '</div>'
+}
+
+function repairPage(state) {
+  const events = state.repairEvents || []
+  if (!events.length) return pageHead('Reparaciones', 'No hay una reparación extraordinaria confirmada.')
+  const body = events.map(event =>
+    '<div class="item"><b>' + esc(event.equipment) + ' · ' + esc(monthLabel(event.month)) + '</b>' +
+    '<div class="muted">Confirmado ' + money(event.confirmedCents) + ' · Por confirmar ' + money(event.pendingCents) + '</div>' +
+    '<div class="muted">Simulación de ' + event.spreadMonths + ' meses. No cambia la fecha en que salió el dinero.</div></div>'
+  ).join('')
+  return pageHead('Reparaciones', 'Lo confirmado se ve aparte de los gastos del mes.') + '<div class="stack">' + body + '</div>'
+}
+
 function finance(state, vm) {
+  if (state.source && state.source.kind === 'v7-local') return financeReal(state, vm)
   if (!vm.money) return pageHead('Finanzas', 'Esta vista no muestra importes.')
   const link = (href, title, text) => '<a class="item" href="' + href + '"><b>' + title + '</b><div class="muted">' + text + '</div></a>'
   const fund = bagFund(state, vm.month)
@@ -366,7 +429,8 @@ function expenseForm(state) {
     '<label>Periodo al que corresponde</label><input id="g-period" type="month" value="' + esc(monthOf(state.clock)) + '">' +
     '<label>Proveedor</label><input id="g-supplier" placeholder="Nombre">' +
     '<label>Concepto</label><input id="g-concept" placeholder="Electricidad">' +
-    '<label>Clase</label><select id="g-klass"><option value="operativo">Operativo</option><option value="productivo">Costo de producción</option><option value="financiamiento">Financiamiento</option></select>' +
+    '<label>Qué es</label><select id="g-klass"><option value="operativo">Gasto del mes</option><option value="inventario">Compra de hielo</option><option value="empaque">Compra de bolsas vacías</option><option value="reparacion">Reparación extraordinaria</option><option value="activo">Anticipo o equipo</option><option value="financiamiento">Mensualidad de un crédito</option></select>' +
+    '<label>Bolsas, si es una compra</label><input id="g-qty" type="number" placeholder="Solo si compraste hielo o bolsas">' +
     '<label>Importe total</label><input id="g-total" inputmode="decimal" placeholder="420.00">' +
     '<label>Facturado</label><select id="g-invoice"><option value="no">No</option><option value="si">Sí</option></select>' +
     '<label>Comentario</label><input id="g-note" placeholder="Opcional">' +
@@ -671,6 +735,9 @@ export function renderApp(state, flash) {
   else if (page === 'finanzas' && parts[1] === 'fondo') body = fundForm(state)
   else if (page === 'finanzas' && parts[1] === 'cierre') body = closePage(state)
   else if (page === 'finanzas' && parts[1] === 'rentabilidad') body = profitPage(state, vm)
+  else if (page === 'finanzas' && parts[1] === 'comparativo') body = comparePage(state)
+  else if (page === 'finanzas' && parts[1] === 'pendientes') body = pendingPage(state, vm)
+  else if (page === 'finanzas' && parts[1] === 'reparaciones') body = repairPage(state)
   else if (page === 'finanzas') body = finance(state, vm)
   else if (page === 'operaciones' && parts[1] === 'producir') body = produceForm()
   else if (page === 'operaciones' && parts[1] === 'merma') body = wasteForm()

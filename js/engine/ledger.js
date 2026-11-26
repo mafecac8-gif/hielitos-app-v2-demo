@@ -28,6 +28,7 @@ export const ACCOUNTS = [
   { id: 'revenue', name: 'Ingresos por ventas', kind: 'income', physical: false },
   { id: 'financial_income', name: 'Ingresos financieros', kind: 'income', physical: false },
   { id: 'expense_op', name: 'Gastos operativos', kind: 'expense', physical: false },
+  { id: 'expense_repair', name: 'Reparaciones extraordinarias', kind: 'expense', physical: false },
   { id: 'expense_prod', name: 'Costos productivos', kind: 'expense', physical: false },
   { id: 'financing', name: 'Financiamiento', kind: 'expense', physical: false },
   { id: 'expense_pack', name: 'Costo de empaque consumido', kind: 'expense', physical: false },

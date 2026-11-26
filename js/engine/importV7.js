@@ -1,6 +1,7 @@
 import { postJournal } from './ledger.js'
 import { addMovement } from './inventory.js'
 import { blankState } from './seed.js'
+import { buildRepairEvents, classifyExpense } from './classify.js'
 
 function pesosToCents(value) {
   const n = Number(value)
@@ -203,6 +204,15 @@ export function importV7(raw, clock = '2026-11-27') {
       return
     }
     const dest = payAccount(src.method)
+    const found = classifyExpense(src.provider, cents / 100)
+    const applied = found.status === 'aplicada'
+    let account = 'expense_op'
+    let kind = 'gasto_devengado'
+    if (applied && found.suggested === 'hielo_externo') account = 'inv_ext_cubo'
+    else if (applied && found.suggested === 'empaque') account = 'inv_bag_cubo'
+    else if (applied && found.suggested === 'financiamiento') { account = 'financing'; kind = 'financiamiento' }
+    else if (applied && found.suggested === 'activo') account = 'advances'
+    else if (applied && found.suggested === 'reparacion_extra') { account = 'expense_repair'; kind = 'reparacion' }
     const exp = {
       id,
       v7ts: src.ts,
@@ -211,8 +221,15 @@ export function importV7(raw, clock = '2026-11-27') {
       period: date.slice(0, 7),
       supplier: src.provider ? String(src.provider) : '',
       concept: src.provider ? String(src.provider) : 'Gasto del respaldo',
-      category: 'sin clasificar',
-      klass: 'operativo',
+      original: src.provider ? String(src.provider) : '',
+      category: found.suggested,
+      suggested: found.suggested,
+      confidence: found.confidence,
+      reason: found.reason,
+      review: found.status,
+      qty: found.qty,
+      unit: found.unit,
+      klass: account === 'expense_op' ? 'operativo' : found.suggested,
       invoiced: !!src.invoice,
       note: src.invoice ? String(src.invoice) : '',
       evidence: false,
@@ -222,14 +239,28 @@ export function importV7(raw, clock = '2026-11-27') {
       unclassified: !dest || dest.open,
       entryIds: []
     }
+    if (applied && found.suggested === 'hielo_externo' && found.qty) {
+      addMovement(state, {
+        date, itemId: 'fg:cubo-ext', qty: found.qty, sign: 1, kind: 'compra',
+        sourceType: 'expense', sourceId: id, allowNegative: true,
+        note: 'Hielo comprado. La presentación se tomó como cubo porque el gasto no la dice.'
+      })
+    }
+    if (applied && found.suggested === 'empaque' && found.qty) {
+      addMovement(state, {
+        date, itemId: 'bag:cubo', qty: found.qty, sign: 1, kind: 'compra',
+        sourceType: 'expense', sourceId: id, allowNegative: true,
+        note: 'Empaque comprado. No se cargó al gasto del mes.'
+      })
+    }
     const accrual = postJournal(state, {
       date,
       memo: exp.concept,
-      kind: 'gasto_devengado',
+      kind,
       allowNegative: true,
       source: { type: 'expense', id },
       lines: [
-        { accountId: 'expense_op', debit: cents, credit: 0 },
+        { accountId: account, debit: cents, credit: 0 },
         { accountId: 'cxp', debit: 0, credit: cents }
       ]
     })
@@ -295,6 +326,17 @@ export function importV7(raw, clock = '2026-11-27') {
     cents: pesosToCents(m.cost) || 0,
     posted: false
   }))
+  state.repairEvents = buildRepairEvents(state.expenses)
+  state.policies.repairMonths = 12
+  state.assetPayments = (raw.pagosActivos || []).map(p => ({
+    id: String(p.id || p.ts || ''),
+    assetId: p.activoId ? String(p.activoId) : '',
+    date: day(p.fecha),
+    cents: pesosToCents(p.monto) || 0,
+    kind: p.tipo ? String(p.tipo) : '',
+    posted: false
+  }))
+  state.reportedCloses = Array.isArray(raw.reportedCloses) ? raw.reportedCloses : []
   state.v7Checks = raw.checks ? Object.keys(raw.checks) : []
   const deleted = raw.__deletedRecords || {}
   state.importReport = {
@@ -313,12 +355,12 @@ export function importV7(raw, clock = '2026-11-27') {
   state.quality.push({
     title: 'Costo de producción parcial',
     quality: 'pendiente',
-    detail: 'El respaldo no trae el costo de empaque ni de luz, agua o mano de obra. El resultado no lo inventa.'
+    detail: 'Luz, agua y mano de obra siguen como gastos del mes. El empaque con costo de bolsa vacía quedó en inventario. No se calculó un costo completo por bolsa.'
   })
   state.quality.push({
-    title: 'Gastos sin clasificar',
+    title: 'Hielo comprado sin venta asignada',
     quality: 'pendiente',
-    detail: 'El respaldo no separa gastos operativos, compras de inventario ni reservas. Siguen en la lista de gastos y no se reclasificaron.'
+    detail: 'Las compras con cantidad y costo de hielo terminado entraron al inventario. No se asignaron a folios porque el respaldo no dice cuáles ventas fueron de ese hielo.'
   })
   state.quality.push({
     title: 'Saldo inicial de Klar',
