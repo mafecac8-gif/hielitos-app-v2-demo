@@ -1,0 +1,450 @@
+import { formatMXN } from './money.js'
+import { ACCOUNTS, accountById, rawNet, trialTotals } from './ledger.js'
+import { addDays, monthOf } from './periods.js'
+import { committedQty, countLine, itemById, lastCount, theoreticalQty } from './inventory.js'
+import { deliveredBags } from './ops.js'
+import { JOURNEY_GROUPS, groupFor } from '../catalog/groups.js'
+
+function inMonth(date, month) {
+  return !month || monthOf(date) === month
+}
+
+export function accountBalance(state, id) {
+  return rawNet(state, id)
+}
+
+export function moneyPosition(state) {
+  let consolidated = 0
+  let reserved = 0
+  const accounts = ACCOUNTS.filter(a => a.physical).map(a => {
+    const cents = rawNet(state, a.id)
+    consolidated += cents
+    if (a.reserve) reserved += cents
+    return { ...a, cents }
+  })
+  return { consolidated, reserved, free: consolidated - reserved, accounts }
+}
+
+export function periodFigures(state, month) {
+  let sales = 0
+  let collected = 0
+  let opExpense = 0
+  let pack = 0
+  let depreciation = 0
+  for (const entry of state.journal) {
+    if (!inMonth(entry.date, month)) continue
+    for (const line of entry.lines) {
+      if (line.accountId === 'revenue') sales += line.credit - line.debit
+      if (line.accountId === 'expense_op' && entry.kind === 'gasto_devengado') opExpense += line.debit - line.credit
+      if (line.accountId === 'expense_pack') pack += line.debit - line.credit
+      if (line.accountId === 'expense_dep') depreciation += line.debit - line.credit
+      if (entry.kind === 'cobro' && line.debit > 0) collected += line.debit
+    }
+  }
+  return {
+    sales,
+    collected,
+    opExpense,
+    pack,
+    depreciation,
+    operating: sales - opExpense - pack,
+    quality: depreciation > 0 ? 'definitivo_parcial' : 'sin_depreciacion'
+  }
+}
+
+export function bagFund(state, month) {
+  const sold = deliveredBags(state, month)
+  const required = sold * state.bagCostCents
+  let constituted = 0
+  for (const entry of state.journal) {
+    if (!inMonth(entry.date, month)) continue
+    if (entry.kind !== 'traspaso') continue
+    for (const line of entry.lines) {
+      if (line.accountId === 'cash_bags' && line.debit > 0) constituted += line.debit
+    }
+  }
+  return {
+    sold,
+    costCents: state.bagCostCents,
+    required,
+    constituted,
+    pending: Math.max(0, required - constituted),
+    balance: rawNet(state, 'cash_bags'),
+    historicalNote: 'El costo histórico del inventario no se sustituye por los $1.65 de reposición.'
+  }
+}
+
+export function inventoryView(state) {
+  return ['fg:cubo', 'fg:cilindro', 'bag:cubo', 'bag:cilindro'].map(id => {
+    const theoretical = theoreticalQty(state, id)
+    const committed = committedQty(state, id)
+    const count = lastCount(state, id)
+    const line = countLine(count, id)
+    const pending = line && !line.resolved ? line.difference : 0
+    return {
+      id,
+      name: itemById(id).name,
+      theoretical,
+      committed,
+      available: theoretical - committed,
+      lastCount: line ? line.counted : null,
+      lastCountDate: count ? count.date : '',
+      pendingDifference: pending,
+      livePhysical: false
+    }
+  })
+}
+
+export function alertsFor(state) {
+  const alerts = []
+  const today = state.clock
+  for (const sale of state.sales) {
+    if (sale.cancelled || sale.excluded || sale.quality !== 'verificado') continue
+    if (sale.collectedCents >= sale.totalCents) continue
+    if (sale.due && sale.due < today) {
+      alerts.push({ audience: 'finance', tone: 'bad', title: 'Cobro vencido', detail: sale.id + ' · ' + customerName(state, sale.customerId) })
+    }
+  }
+  for (const row of inventoryView(state)) {
+    if (row.pendingDifference) alerts.push({ audience: 'ops', tone: 'warn', title: 'Diferencia de inventario', detail: row.name + ' · conteo ' + row.lastCountDate })
+    const min = (state.thresholds || {})[row.id]
+    if (min != null && row.available <= min && row.id.startsWith('fg:')) {
+      alerts.push({ audience: 'ops', tone: 'warn', title: 'Stock bajo', detail: row.name })
+    }
+  }
+  const fund = bagFund(state, monthOf(today))
+  if (fund.pending > 0) alerts.push({ audience: 'finance', tone: 'warn', title: 'Reserva de bolsas pendiente', detail: formatMXN(fund.pending) })
+  const openPo = state.purchaseOrders.filter(p => p.statusOp !== 'recibido' && p.statusOp !== 'cancelado')
+  if (openPo.length) alerts.push({ audience: 'ops', tone: 'warn', title: 'Pedido a proveedor pendiente', detail: openPo[0].number })
+  for (const asset of state.assets) {
+    if (asset.nextService && asset.nextService <= addDays(today, 7)) {
+      alerts.push({ audience: 'ops', tone: 'warn', title: 'Mantenimiento próximo', detail: asset.name })
+    }
+  }
+  for (const s of state.sanitary) {
+    if (s.outOfSpec && s.status !== 'aprobado') alerts.push({ audience: 'ops', tone: 'bad', title: 'Resultado sanitario fuera de especificación', detail: s.name })
+    if (s.nextDue) {
+      const days = Math.round((new Date(s.nextDue + 'T00:00:00Z') - new Date(today + 'T00:00:00Z')) / 86400000)
+      if ([30, 15, 7, 1, 0].includes(days) || days < 0) {
+        alerts.push({ audience: 'ops', tone: days < 0 ? 'bad' : 'warn', title: days < 0 ? 'Obligación sanitaria vencida' : 'Obligación sanitaria próxima', detail: s.name })
+      }
+    }
+  }
+  const month = monthOf(today)
+  if (!(state.closes || []).some(c => c.month === month && c.status === 'cerrado')) {
+    alerts.push({ audience: 'finance', tone: 'warn', title: 'Cierre mensual pendiente', detail: month })
+  }
+  return alerts
+}
+
+export function customerName(state, id) {
+  const c = state.customers.find(x => x.id === id)
+  return c ? c.name : id
+}
+
+export function branchName(state, id) {
+  const b = state.branches.find(x => x.id === id)
+  return b ? b.name : ''
+}
+
+export function series(state) {
+  const days = []
+  for (let i = 13; i >= 0; i--) {
+    const date = addDays(state.clock, -i)
+    let sales = 0
+    let collected = 0
+    for (const entry of state.journal) {
+      if (entry.date !== date) continue
+      for (const line of entry.lines) {
+        if (line.accountId === 'revenue') sales += line.credit - line.debit
+        if (entry.kind === 'cobro' && line.debit > 0) collected += line.debit
+      }
+    }
+    days.push({ date, sales, collected })
+  }
+  return days
+}
+
+export function tasksFor(state, profile) {
+  const role = profile === 'operator' ? 'Operación' : profile === 'supervisor' ? 'Supervisión' : 'Administración'
+  return state.tasks.filter(t => {
+    if (profile === 'admin') return true
+    if (t.assignee === 'Todos') return true
+    return t.assignee.indexOf(role) >= 0
+  })
+}
+
+export function myDay(state) {
+  const mine = tasksFor(state, state.profile)
+  const today = state.clock
+  return {
+    today: mine.filter(t => t.due === today && t.status !== 'aprobado' && t.status !== 'realizado'),
+    overdue: mine.filter(t => t.due < today && (t.status === 'pendiente' || t.status === 'vencido')),
+    upcoming: mine.filter(t => t.due > today && t.status === 'pendiente').slice(0, 6),
+    done: mine.filter(t => t.status === 'realizado' || t.status === 'aprobado' || t.status === 'pendiente_validacion').length,
+    total: mine.length
+  }
+}
+
+export function profitability(state, month) {
+  const figs = periodFigures(state, month)
+  const produced = state.productions.filter(p => inMonth(p.date, month)).reduce((s, p) => s + p.qty, 0)
+  const sold = deliveredBags(state, month)
+  const missing = []
+  if (!produced) missing.push('unidades producidas')
+  if (!state.utilities || state.utilities.kwh == null) missing.push('consumo eléctrico')
+  if (!state.utilities || state.utilities.water == null) missing.push('consumo de agua')
+  const packPer = produced ? Math.round(figs.pack / produced) : null
+  const priceAvg = sold ? Math.round(figs.sales / sold) : null
+  return {
+    produced,
+    sold,
+    packPerBag: packPer,
+    avgPrice: priceAvg,
+    operatingPerBag: produced && sold ? Math.round(figs.operating / sold) : null,
+    operating: figs.operating,
+    missing,
+    definitive: false,
+    note: missing.length
+      ? 'Indicador estimado o no disponible. Faltan: ' + missing.join(', ') + '.'
+      : 'El resultado operativo no incluye depreciación ni es flujo de efectivo.'
+  }
+}
+
+function taskDone(task) {
+  return task.status === 'realizado' || task.status === 'aprobado' || task.status === 'pendiente_validacion'
+}
+
+export function journey(state) {
+  const mine = tasksFor(state, state.profile)
+  const today = state.clock
+  const groups = JOURNEY_GROUPS.map(name => ({ name, tasks: [] }))
+  const index = Object.fromEntries(groups.map(group => [group.name, group]))
+  for (const task of mine) {
+    const name = groupFor(task.name) || task.group
+    const bucket = index[name]
+    if (bucket) bucket.tasks.push(task)
+  }
+  const rank = task => {
+    if (!taskDone(task) && task.due < today) return 0
+    if (!taskDone(task) && task.due === today) return 1
+    if (!taskDone(task)) return 2
+    return 3
+  }
+  for (const group of groups) {
+    group.tasks.sort((a, b) => rank(a) - rank(b) || String(a.due).localeCompare(String(b.due)) || a.name.localeCompare(b.name))
+    const focus = group.tasks.filter(task => task.due <= today)
+    group.focus = focus
+    group.later = group.tasks.length - focus.length
+    group.done = focus.filter(taskDone).length
+    group.total = focus.length
+    group.open = focus.some(task => rank(task) < 2)
+  }
+  const visible = groups.filter(group => group.tasks.length > 0)
+  visible.sort((a, b) => Number(b.open) - Number(a.open) || b.total - a.total)
+  const focusAll = visible.flatMap(group => group.focus)
+  return {
+    done: focusAll.filter(taskDone).length,
+    total: focusAll.length,
+    groups: visible
+  }
+}
+
+export function indicatorDetail(state, key) {
+  const month = monthOf(state.clock)
+  const figs = periodFigures(state, month)
+  const position = moneyPosition(state)
+  const fund = bagFund(state, month)
+  const verified = state.sales.filter(s => inMonth(s.date, month) && !s.cancelled && !s.excluded && s.quality === 'verificado')
+  if (key === 'ventas') {
+    return {
+      title: 'Ventas generadas',
+      formula: 'Suma del ingreso devengado de los folios verificados del mes. No es el dinero que ya entró.',
+      rows: verified.map(s => ({
+        date: s.date,
+        text: s.id + ' · ' + customerName(state, s.customerId) + ' · ' + s.qty + ' × ' + formatMXN(s.priceCents),
+        cents: s.totalCents
+      })),
+      notes: state.sales.filter(s => inMonth(s.date, month) && (s.cancelled || s.excluded || s.quality !== 'verificado'))
+        .map(s => s.id + ' no entra a la cifra: ' + (s.cancelled ? 'cancelado' : s.quality) + '.'),
+      totalLabel: 'Ventas generadas',
+      total: figs.sales
+    }
+  }
+  if (key === 'cobros') {
+    return {
+      title: 'Dinero cobrado',
+      formula: 'Suma de los cobros con fecha de este mes, aunque la venta sea de otro día.',
+      rows: state.collections.filter(c => inMonth(c.date, month)).map(c => ({
+        date: c.date,
+        text: c.id + ' · ' + customerName(state, c.customerId) + ' · ' + c.method + ' · ' +
+          (accountById(c.accountId)?.name || c.accountId) +
+          (c.reference ? ' · ' + c.reference : '') +
+          ' · ' + c.applications.map(a => a.saleId).join(', '),
+        cents: c.cents
+      })),
+      notes: [],
+      totalLabel: 'Dinero cobrado',
+      total: figs.collected
+    }
+  }
+  if (key === 'gastos') {
+    return {
+      title: 'Gastos operativos',
+      formula: 'Gastos devengados del mes. No incluye el empaque consumido ni la depreciación.',
+      rows: state.expenses.filter(e => inMonth(e.date, month)).map(e => ({
+        date: e.date,
+        text: e.id + ' · ' + e.concept,
+        cents: e.cents
+      })),
+      notes: ['El costo de empaque del mes es ' + formatMXN(figs.pack) + ' y se consulta aparte.'],
+      totalLabel: 'Gastos operativos',
+      total: figs.opExpense
+    }
+  }
+  if (key === 'produccion') {
+    return {
+      title: 'Costo de empaque consumido',
+      formula: 'Valor histórico de las bolsas vacías usadas al producir. No usa los $1.65 de reposición.',
+      rows: state.productions.filter(p => inMonth(p.date, month)).map(p => ({
+        date: p.date,
+        text: p.id + ' · ' + p.qty + ' bolsas' + (p.damaged ? ' · ' + p.damaged + ' dañadas' : '') + ' · sale del inventario de empaque',
+        cents: p.valueCents
+      })),
+      notes: ['En la semilla, 2,000 bolsas de cubo valen $3,200.00, así que cada una vale $1.60 antes de la compra nueva.'],
+      totalLabel: 'Costo de empaque',
+      total: figs.pack
+    }
+  }
+  if (key === 'rentabilidad') {
+    return {
+      title: 'Resultado operativo',
+      formula: 'Ventas generadas − gastos operativos − costo de empaque consumido. La depreciación no se resta en esta cifra.',
+      rows: [
+        { date: month, text: 'Ventas generadas', cents: figs.sales },
+        { date: month, text: 'Menos gastos operativos', cents: -figs.opExpense },
+        { date: month, text: 'Menos costo de empaque consumido', cents: -figs.pack },
+        { date: month, text: 'Depreciación del mes, mostrada y no restada otra vez', cents: figs.depreciation }
+      ],
+      notes: [
+        'Ventas menos gastos operativos da ' + formatMXN(figs.sales - figs.opExpense) + '.',
+        'La diferencia contra el resultado es el empaque: ' + formatMXN(figs.pack) + '.'
+      ],
+      totalLabel: 'Resultado operativo',
+      total: figs.operating
+    }
+  }
+  if (key === 'cxc') {
+    const open = state.sales.filter(s => !s.cancelled && !s.excluded && s.quality === 'verificado' && s.collectedCents < s.totalCents)
+    return {
+      title: 'Cuentas por cobrar',
+      formula: 'Saldo de folios verificados. Es lo vendido que todavía no se ha cobrado, no solo lo de este mes.',
+      rows: open.map(s => ({
+        date: s.date,
+        text: s.id + ' · ' + customerName(state, s.customerId) + ' · vendido ' + formatMXN(s.totalCents) + ' · cobrado ' + formatMXN(s.collectedCents),
+        cents: s.totalCents - s.collectedCents
+      })),
+      notes: state.sales.filter(s => s.excluded || s.quality !== 'verificado').map(s => s.id + ' no entra: ' + s.quality + '.'),
+      totalLabel: 'Cuentas por cobrar',
+      total: open.reduce((n, s) => n + s.totalCents - s.collectedCents, 0)
+    }
+  }
+  if (key === 'bolsas') {
+    const rows = []
+    for (const entry of state.journal) {
+      if (!inMonth(entry.date, month) || entry.kind !== 'traspaso') continue
+      for (const line of entry.lines) {
+        if (line.accountId === 'cash_bags' && line.debit > 0) {
+          rows.push({ date: entry.date, text: entry.memo || 'Aportación al fondo', cents: line.debit })
+        }
+      }
+    }
+    return {
+      title: 'Fondo de bolsas',
+      formula: 'Reserva del mes = bolsas entregadas × $1.65. El saldo físico ya está dentro de la tesorería y no se suma otra vez.',
+      rows,
+      notes: [
+        'Aportado en el mes: ' + formatMXN(fund.constituted) + '.',
+        'Pendiente de apartar: ' + formatMXN(fund.pending) + '.',
+        'Saldo físico del fondo: ' + formatMXN(fund.balance) + '.',
+        fund.historicalNote
+      ],
+      totalLabel: 'Reserva requerida del mes',
+      total: fund.required
+    }
+  }
+  if (key === 'tesoreria') {
+    return {
+      title: 'Tesorería',
+      formula: 'Disponible consolidado = suma de las cuentas de dinero, una sola vez. Los apartados ya van dentro de esa suma.',
+      rows: position.accounts.map(a => ({
+        date: state.clock,
+        text: a.name + (a.reserve ? ' · apartado' : ''),
+        cents: a.cents
+      })),
+      notes: [
+        'Apartado, ya incluido: ' + formatMXN(position.reserved) + '.',
+        'Libre: ' + formatMXN(position.free) + '.'
+      ],
+      totalLabel: 'Disponible consolidado',
+      total: position.consolidated
+    }
+  }
+  return null
+}
+
+export function viewModel(state) {
+  const month = monthOf(state.clock)
+  const figs = periodFigures(state, month)
+  const money = moneyPosition(state)
+  const alerts = alertsFor(state).filter(a => {
+    if (state.profile === 'operator') return a.audience === 'ops'
+    if (state.profile === 'supervisor') return a.audience !== 'finance' || a.title.indexOf('Cobro') >= 0 || a.title.indexOf('Reserva') >= 0
+    return true
+  })
+  const base = {
+    month,
+    figs,
+    money: state.profile === 'operator' ? null : money,
+    alerts,
+    inventory: inventoryView(state),
+    bag: state.profile === 'operator' ? null : bagFund(state, month),
+    myDay: myDay(state),
+    sales: state.sales,
+    trial: trialTotals(state),
+    profit: state.profile === 'admin' ? profitability(state, month) : null
+  }
+  return base
+}
+
+export function reportCsv(state) {
+  const month = monthOf(state.clock)
+  const figs = periodFigures(state, month)
+  const money = moneyPosition(state)
+  const lines = [
+    ['Reporte', 'Hielitos AHH!! Business Control 2.0 DEMO'],
+    ['Mes', month],
+    ['Ventas generadas', (figs.sales / 100).toFixed(2)],
+    ['Cobrado', (figs.collected / 100).toFixed(2)],
+    ['Gastos operativos', (figs.opExpense / 100).toFixed(2)],
+    ['Empaque consumido', (figs.pack / 100).toFixed(2)],
+    ['Resultado operativo', (figs.operating / 100).toFixed(2)],
+    ['Disponible consolidado', (money.consolidated / 100).toFixed(2)],
+    ['Cuentas por cobrar', (rawNet(state, 'cxc') / 100).toFixed(2)],
+    [],
+    ['Folio', 'Fecha', 'Cliente', 'Total', 'Cobrado', 'Saldo', 'Estatus pago']
+  ]
+  for (const sale of state.sales) {
+    if (sale.cancelled || sale.excluded) continue
+    lines.push([
+      sale.id, sale.date, customerName(state, sale.customerId),
+      (sale.totalCents / 100).toFixed(2),
+      (sale.collectedCents / 100).toFixed(2),
+      ((sale.totalCents - sale.collectedCents) / 100).toFixed(2),
+      sale.payStatus
+    ])
+  }
+  const debt = state.sales.filter(s => !s.cancelled).reduce((s, x) => s + (x.totalCents - x.collectedCents), 0)
+  lines.push(['TOTAL SALDO', '', '', '', '', (debt / 100).toFixed(2), ''])
+  return lines.map(row => row.map(cell => '"' + String(cell ?? '').replace(/"/g, '""') + '"').join(',')).join('\n')
+}
